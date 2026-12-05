@@ -11,7 +11,7 @@ const features = require("./features");
 const MAX_RANKS = 20;
 const CONFIGURABLE_MODULES = ["warnings", "tickets", "afk", "logs", "ranks"];
 const REQUIRED_CONFIG_FIELDS = ["supportPanelChannelId", "cabinetCategoryId"];
-// Applications belong to the "Обращения" (tickets) module - required only
+// Applications belong to the "Requests" (tickets) module - required only
 // while it's on.
 const REQUIRED_APPLICATION_FIELDS = ["applicationPanelChannelId", "applicationsChannelId", "verifiedMemberRoleId"];
 // Shown as bullet lines in one embed field (max 1024 characters).
@@ -63,7 +63,7 @@ function normalizeQuestion(q, id) {
   return question;
 }
 
-// Request types under "Обращения": up to 10 types, each with 1-5 questions (a
+// Request types under "Requests": up to 10 types, each with 1-5 questions (a
 // Discord modal holds at most 5 inputs) and its own visibility rules.
 function normalizeSupportTypes(list) {
   if (!Array.isArray(list) || list.length > MAX_SUPPORT_TYPES) return null;

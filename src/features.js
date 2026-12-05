@@ -2,7 +2,7 @@
 // - personal cabinets: a private channel per accepted member, with a
 //   welcome + guide, a profile card, three threads and a notice per active
 //   warn (buttons for the administration, a proofs thread);
-// - "Вызвать на обзвон" in an application thread.
+// - "Invite to a voice interview" in an application thread.
 //
 // index.js calls setupFeatures(deps) once with the helpers it owns, then
 // routes interactions here (handleFeatureInteraction) and calls the hooks
@@ -706,7 +706,7 @@ async function handleFeatureInteraction(interaction) {
 // ---------------------------------------------------------------------------
 
 // The AFK panel as a message of its own channel: buttons only, the list of
-// who's away opens privately ("Список AFK").
+// who's away opens privately ("AFK list").
 function buildAfkStaticPanel(guildId) {
   const embed = new EmbedBuilder()
     .setColor(color(guildId))

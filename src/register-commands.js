@@ -67,17 +67,17 @@ async function main() {
   const { DISCORD_TOKEN, DISCORD_CLIENT_ID } = process.env;
 
   if (!DISCORD_TOKEN) {
-    throw new Error("Сначала заполните DISCORD_TOKEN в .env.");
+    throw new Error("Set the DISCORD_TOKEN environment variable.");
   }
 
-  if (!DISCORD_CLIENT_ID) throw new Error("Сначала заполните DISCORD_CLIENT_ID в .env.");
+  if (!DISCORD_CLIENT_ID) throw new Error("Set the DISCORD_CLIENT_ID environment variable.");
 
   const rest = new REST({ version: "10" }).setToken(DISCORD_TOKEN);
   await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), {
     body: globalCommands
   });
 
-  console.log(`Зарегистрировано глобальных slash-команд: ${globalCommands.length}.`);
+  console.log(`Registered global slash commands: ${globalCommands.length}.`);
 }
 
 if (require.main === module) {

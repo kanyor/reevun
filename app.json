@@ -7,11 +7,11 @@
   ],
   "env": {
     "DISCORD_TOKEN": {
-      "description": "Токен бота из Discord Developer Portal",
+      "description": "Bot token from the Bot tab of your application in the Discord Developer Portal. Keep this value secret.",
       "required": true
     },
     "DISCORD_CLIENT_ID": {
-      "description": "Application ID приложения Discord",
+      "description": "Application ID from General Information in the Discord Developer Portal. Reevun uses it to register slash commands.",
       "required": true
     }
   },

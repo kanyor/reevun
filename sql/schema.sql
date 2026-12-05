@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS guild_config (
   -- Missing keys and true values leave the corresponding module enabled.
   module_states                 JSONB NOT NULL DEFAULT '{}'::jsonb,
   -- Free-text lines: what a member can do to get a warn removed. Shown in
-  -- the admin panel and the personal cabinet's "Варны" button.
+  -- the admin panel and the personal cabinet's "Warnings" button.
   warn_removal_conditions       JSONB NOT NULL DEFAULT '[]'::jsonb,
   -- Rank-up conditions, shown when closing a rank-change request.
   rank_up_conditions            JSONB NOT NULL DEFAULT '[]'::jsonb,

@@ -242,7 +242,7 @@ function applicationRetryCooldownMs(guildId) {
   return applicationRetryMinutes(guildId) * 60 * 1000;
 }
 
-// "через 10 дн." / "через 2 ч." / "сразу" - how the panel and the rejection
+// "in 10 days" / "in 2 hours" / "immediately" - how the panel and the rejection
 // DM state it, in the largest unit it divides evenly into.
 function applicationRetryInText(guildId) {
   const minutes = applicationRetryMinutes(guildId);
@@ -286,7 +286,7 @@ function isAdministration(member) {
   return leadershipRoleIds.some((roleId) => member.roles.cache.has(roleId));
 }
 
-// The "Роль рекрута" reviews applications
+// The "Recruiter role" reviews applications
 // to join and nothing else; the administration can review them as well.
 function isApplicationReviewer(member) {
   if (memberCan(member, "applications.review")) return true;
@@ -816,9 +816,9 @@ function buildApplicationMessagePayload(application, user = null) {
       formatText("**Почему хочет вступить:** {0}\n", [value(application.reason)]) +
       formatText("**Ссылка на скриншот со списком персонажей:** {0}", [value(application.charactersLink)]);
   // A general application (no department picked, requestType "general")
-  // gets departmentName defaulted to the literal "семью" - not a real
+  // gets departmentName defaulted to the literal "family" - not a real
   // department, so it shouldn't get its own line at all. Only a genuine
-  // department pick shows one, labeled "Отдел" rather than "Состав".
+  // department pick shows one, labeled "Department" rather than "Team".
   const departmentLine =
     application.requestType !== "general" && application.departmentName
       ? formatText("\nОтдел: **{0}**", [application.departmentName])
@@ -932,7 +932,7 @@ async function buildApplicationPanel(guildId) {
   let recruitmentStatus;
   let actionComponent = null;
 
-  // Applications to join aren't part of the "Обращения" module: recruiting
+  // Applications to join aren't part of the "Requests" module: recruiting
   // is opened and closed on its own (recruitmentOpen, departments).
   if (!useDepartments && !isFamilyRecruitmentOpen(guildId)) {
     recruitmentStatus = "### Статус набора\nНабор в семью закрыт";
@@ -1076,7 +1076,7 @@ function rankUpConditionsText(guildId) {
   return conditions.length ? conditions.map((line) => `• ${line}`).join("\n") : null;
 }
 
-// Personal cabinet → "Варны": what warns are, the member's own count and
+// Personal cabinet → "Warnings": what warns are, the member's own count and
 // how to get one removed.
 function buildWarningsInfo(member) {
   const guildId = member.guild.id;
@@ -1110,7 +1110,7 @@ function thirdWarnPunishmentText(guildId) {
   }
 }
 
-// Recruitment switch (admin panel "Составы" and /recruitment), visible only
+// Recruitment switch (admin panel "Teams" and /recruitment), visible only
 // to the person using it. Without departments it toggles the family-wide
 // recruitment; with departments it first asks which one. Each view shows
 // the current state and both buttons.
@@ -1613,7 +1613,7 @@ async function ensureTicketReviewerParentAccess(parent, reviewerRoleIds) {
   const validRoleIds = reviewerRoleIds.filter((roleId) => parent.guild.roles.cache.has(roleId));
   const staleRoleIds = reviewerRoleIds.filter((roleId) => !validRoleIds.includes(roleId));
   if (staleRoleIds.length) {
-    console.error(`[${parent.guild.id}] Пропущены несуществующие роли руководства: ${staleRoleIds.join(", ")}`);
+    console.error(`[${parent.guild.id}] Skipping missing management roles: ${staleRoleIds.join(", ")}`);
   }
   await Promise.all(validRoleIds.map(async (roleId) => {
     const permissions = parent.permissionsFor(roleId);
@@ -1711,12 +1711,12 @@ async function refreshStaticGuildPanels(guild) {
   const { supportPanelChannelId, adminPanelChannelId, afkPanelChannelId } = getGuildConfig(guild.id);
   if (supportPanelChannelId) {
     await refreshStaticPanel(guild, supportPanelChannelId, "support:create", buildSupportPanel).catch((error) => {
-      console.error(`[${guild.id}] Не удалось обновить панель обращений:`, error);
+      console.error(`[${guild.id}] Failed to refresh the requests panel:`, error);
     });
   }
   if (afkPanelChannelId) {
     await refreshStaticPanel(guild, afkPanelChannelId, "afk_panel:start", features.buildAfkStaticPanel).catch((error) => {
-      console.error(`[${guild.id}] Не удалось обновить панель AFK:`, error);
+      console.error(`[${guild.id}] Failed to refresh the AFK panel:`, error);
     });
   }
   if (adminPanelChannelId) {
@@ -1735,11 +1735,11 @@ async function refreshGuildPanels(guild) {
     const applicationParent = await guild.channels.fetch(applicationPanelChannelId).catch(() => null);
     if (applicationParent?.isTextBased()) {
       await ensureTicketReviewerParentAccess(applicationParent, applicationReviewerRoleIds(guild.id)).catch((error) => {
-        console.error(`[${guild.id}] Не удалось выдать доступ к панели заявок:`, error);
+        console.error(`[${guild.id}] Failed to grant access to the applications panel:`, error);
       });
     }
     await refreshApplicationPanel(guild).catch((error) => {
-      console.error(`[${guild.id}] Не удалось обновить панель заявок:`, error);
+      console.error(`[${guild.id}] Failed to refresh the applications panel:`, error);
     });
   }
   await refreshStaticGuildPanels(guild);
@@ -2081,21 +2081,21 @@ function memberEmbed(user, rank, warnCount, member = null) {
 async function registerSlashCommands() {
   const { DISCORD_TOKEN, DISCORD_CLIENT_ID } = process.env;
   if (!DISCORD_TOKEN || !DISCORD_CLIENT_ID) {
-    console.error("Для регистрации slash-команд нужны DISCORD_TOKEN и DISCORD_CLIENT_ID.");
+    console.error("Set DISCORD_TOKEN and DISCORD_CLIENT_ID to register slash commands.");
     return;
   }
   const rest = new REST({ version: "10" }).setToken(DISCORD_TOKEN);
   await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), {
     body: slashCommandDefinitions
   });
-  console.log(`Slash-команды зарегистрированы автоматически: ${slashCommandDefinitions.length} глобальных.`);
+  console.log(`Automatically registered global slash commands: ${slashCommandDefinitions.length}.`);
 }
 
 // Runs the per-guild boot sequence (panels, role sync, ticket thread sync)
 // for one guild - called once per guild the bot is in.
 async function initializeGuild(guild) {
   await processExpiredGameAfkSessions(guild).catch((error) => {
-    console.error(`[${guild.id}] Не удалось обработать просроченные AFK-сессии при старте:`, error);
+    console.error(`[${guild.id}] Failed to process expired AFK sessions at startup:`, error);
   });
 
   const { applicationPanelChannelId } = getGuildConfig(guild.id);
@@ -2104,13 +2104,13 @@ async function initializeGuild(guild) {
     : null;
   if (applicationParent?.isTextBased()) {
     await ensureTicketReviewerParentAccess(applicationParent, applicationReviewerRoleIds(guild.id)).catch((error) => {
-      console.error(`[${guild.id}] Не удалось выдать доступ к панели заявок:`, error);
+      console.error(`[${guild.id}] Failed to grant access to the applications panel:`, error);
     });
     await refreshApplicationPanel(guild).catch((error) => {
-      console.error(`[${guild.id}] Не удалось обновить панель заявок:`, error);
+      console.error(`[${guild.id}] Failed to refresh the applications panel:`, error);
     });
   } else if (applicationPanelChannelId) {
-    console.error(`[${guild.id}] Канал панели заявок (${applicationPanelChannelId}) недоступен: проверьте права бота и ID канала.`);
+    console.error(`[${guild.id}] Application panel channel (${applicationPanelChannelId}) is unavailable. Check the bot permissions and channel ID.`);
   }
 
   await refreshStaticGuildPanels(guild);
@@ -2119,7 +2119,7 @@ async function initializeGuild(guild) {
   void features.syncCabinetPermissions(guild).catch((error) => console.error(`[${guild.id}] Cabinet permission sync failed:`, error));
 
   await synchronizeStoredTicketThreads(guild).catch((error) => {
-    console.error(`[${guild.id}] Не удалось синхронизировать ветки обращений:`, error);
+    console.error(`[${guild.id}] Failed to synchronize request threads:`, error);
   });
 }
 
@@ -2133,7 +2133,7 @@ async function runGuildMaintenance(readyClient) {
   try {
     for (const guild of readyClient.guilds.cache.values()) {
       await initializeGuild(guild).catch((error) => {
-        console.error(`[${guild.id}] Плановое обслуживание гильдии не удалось:`, error);
+        console.error(`[${guild.id}] Scheduled guild maintenance failed:`, error);
       });
     }
   } finally {
@@ -2142,16 +2142,16 @@ async function runGuildMaintenance(readyClient) {
 }
 
 async function handleClientReady(readyClient) {
-  console.log(`Бот запущен как ${readyClient.user.tag}`);
+  console.log(`Logged in as ${readyClient.user.tag}`);
   await registerSlashCommands().catch((error) => {
-    console.error("Не удалось авто-зарегистрировать slash-команды:", error);
+    console.error("Failed to register slash commands automatically:", error);
   });
   for (const guild of readyClient.guilds.cache.values()) {
     await upsertGuild({ id: guild.id, name: guild.name, icon: guild.icon, ownerDiscordId: guild.ownerId }).catch((error) => {
-      console.error(`[${guild.id}] Не удалось зарегистрировать гильдию:`, error);
+      console.error(`[${guild.id}] Failed to register guild:`, error);
     });
     await initializeGuild(guild).catch((error) => {
-      console.error(`[${guild.id}] Ошибка инициализации гильдии при старте:`, error);
+      console.error(`[${guild.id}] Failed to initialize guild at startup:`, error);
     });
   }
   const gameAfkSweep = setInterval(() => {
@@ -2202,7 +2202,7 @@ client.on(Events.GuildCreate, (guild) => {
     .then(() => reloadStorage())
     .then(() => initializeGuild(guild))
     .catch((error) => {
-      console.error(`[${guild.id}] Не удалось инициализировать новую гильдию:`, error);
+      console.error(`[${guild.id}] Failed to initialize new guild:`, error);
     });
 });
 
@@ -2234,7 +2234,7 @@ async function handleGuildMemberRemove(member) {
       (id) => id !== member.guild.id && !exemptRoleIds.includes(id)
     );
     await saveDepartedMemberSnapshot(member.guild.id, member.id, { nickname: member.nickname, roleIds, warnings }).catch((error) => {
-      console.error(`[${member.guild.id}] Не удалось сохранить снимок участника ${member.id} для восстановления при перезаходе:`, error);
+      console.error(`[${member.guild.id}] Failed to save snapshot for member ${member.id} for restoration on rejoin:`, error);
     });
   }
   await deleteUserProfile(member.guild.id, member.id);
@@ -2266,13 +2266,13 @@ async function handleGuildMemberAdd(member) {
   const snapshot = await getDepartedMemberSnapshot(member.guild.id, member.id).catch(() => null);
   const isRejoin = Boolean(snapshot);
 
-  // "Всегда назначать начальные роли, даже перезашедшим участникам" - off by
+  // "Always assign initial roles, including to returning members" - off by
   // default means default roles only go to genuinely new joins, not rejoins.
   if (defaultRoleIds.length && (alwaysAssignDefaultRoles || !isRejoin)) {
     const rolesToAdd = defaultRoleIds.filter((id) => member.guild.roles.cache.has(id));
     if (rolesToAdd.length) {
       await member.roles.add(rolesToAdd, "Начальные роли при вступлении").catch((error) => {
-        console.error(`[${member.guild.id}] Не удалось выдать начальные роли участнику ${member.id}:`, error);
+        console.error(`[${member.guild.id}] Failed to assign initial roles to member ${member.id}:`, error);
       });
     }
   }
@@ -2287,7 +2287,7 @@ async function handleGuildMemberAdd(member) {
       );
       if (rolesToRestore.length) {
         await member.roles.add(rolesToRestore, "Восстановление ролей при перезаходе").catch((error) => {
-          console.error(`[${member.guild.id}] Не удалось восстановить роли участнику ${member.id}:`, error);
+          console.error(`[${member.guild.id}] Failed to restore roles for member ${member.id}:`, error);
         });
       }
     }
@@ -2298,7 +2298,7 @@ async function handleGuildMemberAdd(member) {
       await saveWarnings(member.guild.id, warnings, [member.id]);
       await flushStorage();
       await syncWarnRoles(member, restoredWarnings.length).catch((error) => {
-        console.error(`[${member.guild.id}] Не удалось восстановить роль варна участнику ${member.id}:`, error);
+        console.error(`[${member.guild.id}] Failed to restore warning role for member ${member.id}:`, error);
       });
       await sendLog(member.guild, new EmbedBuilder()
         .setColor(0xf2c94c)
@@ -2372,10 +2372,10 @@ const AFK_MODULE_CUSTOM_IDS = ["game_afk:start", "game_afk:return", "support:afk
 const AFK_MODULE_CUSTOM_ID_PREFIXES = ["game_afk:start-submit:", "afk_panel:start-submit:"];
 const WARNINGS_MODULE_CUSTOM_IDS = ["support:warnings", "cabinet:warn"];
 const RANKS_MODULE_CUSTOM_IDS = [];
-// Recruitment (open/close) belongs to applications, i.e. "Обращения".
+// Recruitment (open/close) belongs to applications, i.e. "Requests".
 const RANKS_MODULE_CUSTOM_ID_PREFIXES = ["profile:rank:", "cabinet:history:rank:"];
 const WARNINGS_MODULE_CUSTOM_ID_PREFIXES = ["profile:warn:", "cabinet:warn:", "cabinet:history:warn:"];
-// "Обращения" covers requests only - applications to join are opened and
+// "Requests" covers requests only - applications to join are opened and
 // closed on their own (recruitmentOpen), not by this module.
 const TICKETS_MODULE_CUSTOM_IDS = ["support:create"];
 const TICKETS_MODULE_CUSTOM_ID_PREFIXES = [
@@ -2917,7 +2917,7 @@ async function handleInteraction(interaction) {
     return;
   }
 
-  // "Вызвать на обзвон" in an application thread.
+  // "Invite to a voice interview" in an application thread.
   if (interaction.isButton() && interaction.customId.startsWith("application:call:")) {
     if (!isApplicationReviewer(interaction.member)) {
       await interaction.reply({ content: "Вызывать на обзвон может только тот, кто рассматривает заявки.", flags: MessageFlags.Ephemeral });
@@ -3895,7 +3895,7 @@ async function handleInteraction(interaction) {
     }
 
     // Same reasoning as buildApplicationMessagePayload's departmentLine -
-    // "семью" is the no-department default, not a real department.
+    // "family" is the no-department default, not a real department.
     const departmentLine = isGeneral ? "" : formatText("Отдел: **{0}**\n", [application.departmentName]);
     const extraField = application.customAnswers?.length
       ? `${application.customAnswers[0].label}: ${String(application.customAnswers[0].value).slice(0, 1024)}`
@@ -3943,7 +3943,7 @@ client.on(Events.InteractionCreate, (interaction) => {
 
 const { DISCORD_TOKEN } = process.env;
 if (!DISCORD_TOKEN) {
-  throw new Error("Сначала укажите DISCORD_TOKEN в .env.");
+  throw new Error("Set the DISCORD_TOKEN environment variable.");
 }
 
 async function startBot() {

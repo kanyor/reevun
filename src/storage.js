@@ -65,14 +65,14 @@ async function replaceRows(table, insertRows, where = null) {
 }
 
 async function initStorage() {
-  if (!process.env.DATABASE_URL) throw new Error("Не задана переменная DATABASE_URL.");
+  if (!process.env.DATABASE_URL) throw new Error("Set the DATABASE_URL environment variable.");
 
   const poolOptions = { connectionString: process.env.DATABASE_URL, max: 5, connectionTimeoutMillis: 15000 };
   const retryDelays = [0, 2000, 5000, 10000, 20000];
   let lastError;
   for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
     if (retryDelays[attempt]) {
-      console.warn(`Postgres недоступна, повторное подключение через ${retryDelays[attempt] / 1000} сек.`);
+      console.warn(`PostgreSQL unavailable. Retrying in ${retryDelays[attempt] / 1000} seconds.`);
       await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
     }
     pool = new Pool(poolOptions);
@@ -212,7 +212,7 @@ async function loadState(target = state) {
   for (const row of logRows) {
     if (row.log_type === "rank") {
       // Nested guildId -> userId -> entries[] - a rank change in one guild
-      // must never appear in another guild's "История рангов" for a member
+      // must never appear in another guild's "rank history" for a member
       // shared between them.
       target.ranks[row.guild_id] ??= {};
       target.ranks[row.guild_id][row.user_id] ??= [];
@@ -334,7 +334,7 @@ const DEFAULT_CHARACTER_QUESTION = {
   placeholder: "Например: John_Smith / 50 / 12345"
 };
 
-// The request types offered under "Обращения" until a family edits them.
+// The request types offered under "Requests" until a family edits them.
 // visibility: who is offered the type - rank range (family rank numbers),
 // roles (any of / none of), and warnings ("any" | "has" | "none").
 // rank_change and warn_removal also have a special close flow in the bot,

@@ -50,12 +50,12 @@ DISCORD_CLIENT_ID=your-discord-application-id
 DATABASE_URL=postgresql://reevun:replace-me@127.0.0.1:5432/reevun
 ```
 
-| Переменная | Что указать |
+| Environment variable | Description |
 |---|---|
-| `DISCORD_TOKEN` | Токен из раздела **Bot** в Discord Developer Portal. |
-| `DISCORD_CLIENT_ID` | **Application ID** того же приложения. |
-| `DATABASE_URL` | Строка подключения к твоей PostgreSQL. |
-| `PORT` | Необязательный порт проверки готовности. По умолчанию `8080`. |
+| `DISCORD_TOKEN` | Bot token from the Bot tab of your application in the Discord Developer Portal. Keep this value secret. |
+| `DISCORD_CLIENT_ID` | Application ID from General Information in the Discord Developer Portal. Reevun uses it to register slash commands. |
+| `DATABASE_URL` | PostgreSQL connection string for the bot database. |
+| `PORT` | Optional port for the readiness endpoint. Defaults to `8080`. |
 
 Для примера выше нужна локальная база `reevun`. Если PostgreSQL уже установлен, создай пользователя и базу через `psql` с правами администратора. Замени `replace-me` на свой пароль:
 
