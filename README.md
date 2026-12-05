@@ -8,7 +8,7 @@
 
 <p class="deploy-buttons">
   <a href="https://render.com/deploy?repo=https://github.com/kanyor/reevun"><img src="https://render.com/images/deploy-to-render-button.svg" height="28" alt="Deploy to Render"></a>
-  <a href="https://app.northflank.com/"><img src="https://img.shields.io/badge/Northflank-%236A44FF?style=flat-square&amp;logo=northflank&amp;logoColor=white" height="28" alt="Northflank"></a>
+  <a href="#настройка-на-northflank"><img src="https://img.shields.io/badge/Northflank-Setup-6345E9?style=for-the-badge" height="28" alt="Northflank Setup"></a>
   <a href="https://railway.com/deploy/reevun"><img src="https://railway.com/button.svg" height="28" alt="Deploy on Railway"></a>
   <a href="https://cloud.digitalocean.com/apps/new?repo=https://github.com/kanyor/reevun/tree/main"><img src="https://www.deploytodo.com/do-btn-blue.svg" height="28" alt="Deploy to DigitalOcean"></a>
   <a href="https://www.heroku.com/deploy?template=https://github.com/kanyor/reevun"><img src="https://www.herokucdn.com/deploy/button.svg" height="28" alt="Deploy to Heroku"></a>
@@ -34,8 +34,6 @@
 **DigitalOcean.** Нажми **Deploy to DigitalOcean** и введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID`. App Platform создаст платный сервис бота и PostgreSQL Dev Database.
 
 **Heroku.** Нажми **Deploy to Heroku** и введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID`. Heroku создаст платный фоновый процесс и подключит PostgreSQL.
-
-**Northflank.** Кнопка открывает панель Northflank. Создай **Combined Service** из этого репозитория, выбери сборку через **Buildpacks** с Node.js 24 и укажи команду запуска `npm start`. Добавь PostgreSQL и задай `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` и `DATABASE_URL` в переменных сервиса.
 
 **Свой ПК, VPS или другой хостинг.** Понадобятся Node.js 24 и PostgreSQL. Скачай репозиторий:
 
@@ -74,6 +72,12 @@ npm start
 ```
 
 При первом запуске бот создаст таблицы и зарегистрирует команды Discord. На хостинге выбери постоянно запущенный сервис Node.js. Для ручной установки на Railway выбери сборщик **Railpack** и команду запуска `npm start`. Старт и зависимости определяются через `package.json`.
+
+#### Настройка на Northflank
+
+1. Открой [панель Northflank](https://app.northflank.com/), создай проект и выбери **Create service → Combined service**. Подключи репозиторий `kanyor/reevun` и ветку `main`.
+2. В настройках сборки выбери **Buildpacks** с Node.js 24. В **Custom command** укажи `npm start`.
+3. Добавь PostgreSQL в проект или подключи свою базу. В переменных сервиса задай `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` и `DATABASE_URL`, затем запусти сервис.
 
 ### 3. Настрой свой сервер
 
