@@ -6,7 +6,7 @@
 //
 // index.js calls setupFeatures(deps) once with the helpers it owns, then
 // routes interactions here (handleFeatureInteraction) and calls the hooks
-// (onWarnIssued, onWarnRemoved, onMemberAccepted, ...).
+// (onWarnIssued, onWarnRemoved, ...).
 
 const crypto = require("node:crypto");
 const {
@@ -174,7 +174,7 @@ function guideLines(guild) {
   return lines;
 }
 
-function buildWelcomeEmbed(guild, member, cabinet) {
+function buildWelcomeEmbed(guild, member) {
   const config = getGuildConfig(guild.id);
   const familyName = config.familyName || guild.name;
   const guide = guideLines(guild);
@@ -186,7 +186,6 @@ function buildWelcomeEmbed(guild, member, cabinet) {
       "Это твой **личный кабинет**. Его видишь только ты и администрация семьи. Здесь хранится твой профиль, сюда приходят варны и уведомления, а в ветках ниже можно связаться с администрацией.\n\n" +
       "**Что важно знать с первых дней:**\n" +
       "• Соблюдай правила семьи и сервера — за нарушения выдаются варны, они появятся здесь.\n" +
-      "• Ходи на сборы — посещаемость учитывается при повышении.\n" +
       "• Если отходишь от игры — отметься в AFK-системе.\n" +
       "• Любой вопрос — смело пиши в ветку «Обращение к администрации»."
     )
@@ -225,7 +224,7 @@ function welcomeButtonsRow(memberId) {
   );
 }
 
-function profileButtonsRow(guildId, memberId) {
+function profileButtonsRow(memberId) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`cabinet:history:warn:${memberId}`).setLabel("История варнов").setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`cabinet:history:rank:${memberId}`).setLabel("История рангов").setStyle(ButtonStyle.Secondary)
@@ -335,7 +334,7 @@ async function migrateCabinets(guild) {
       const welcome = [...messages.values()].filter((m) => m.author.id === me.id && m.embeds.length && m.id !== cabinet.profileMessageId)
         .sort((a, b) => a.createdTimestamp - b.createdTimestamp)[0];
       const member = await guild.members.fetch(cabinet.discordId).catch(() => null);
-      if (welcome && member) await welcome.edit({ embeds: [buildWelcomeEmbed(guild, member, cabinet)], components: [welcomeButtonsRow(cabinet.discordId)] });
+      if (welcome && member) await welcome.edit({ embeds: [buildWelcomeEmbed(guild, member)], components: [welcomeButtonsRow(cabinet.discordId)] });
       await db().query("UPDATE member_cabinets SET layout = 2, profile_message_id = $3 WHERE guild_id = $1 AND discord_id = $2",
         [guild.id, cabinet.discordId, welcome?.id ?? null]);
     } catch (error) {
@@ -373,7 +372,7 @@ async function refreshWelcomeMessages(guild) {
       const channel = await fetchChannel(guild, cabinet.channelId);
       const member = await guild.members.fetch(cabinet.discordId).catch(() => null);
       const welcome = channel && cabinet.profileMessageId ? await channel.messages.fetch(cabinet.profileMessageId).catch(() => null) : null;
-      if (welcome && member) await welcome.edit({ embeds: [buildWelcomeEmbed(guild, member, cabinet)], components: [welcomeButtonsRow(cabinet.discordId)] });
+      if (welcome && member) await welcome.edit({ embeds: [buildWelcomeEmbed(guild, member)], components: [welcomeButtonsRow(cabinet.discordId)] });
       await db().query("UPDATE member_cabinets SET layout = 3 WHERE guild_id = $1 AND discord_id = $2", [guild.id, cabinet.discordId]);
     } catch (error) {
       console.error(`[${guild.id}] Welcome refresh failed for ${cabinet.channelId}:`, error);
@@ -429,7 +428,7 @@ async function createMemberCabinet(guild, member, { icName = null, staticId = nu
   });
   const cabinet = { guildId: guild.id, discordId: member.id, channelId: channel.id, icName, staticId, profileMessageId: null, createdAt: new Date().toISOString() };
   try {
-    const welcome = await channel.send({ content: `<@${member.id}>`, embeds: [buildWelcomeEmbed(guild, member, cabinet)], components: [welcomeButtonsRow(member.id)] });
+    const welcome = await channel.send({ content: `<@${member.id}>`, embeds: [buildWelcomeEmbed(guild, member)], components: [welcomeButtonsRow(member.id)] });
     cabinet.profileMessageId = welcome.id;
     await saveCabinet(cabinet);
   } catch (error) {
@@ -455,9 +454,7 @@ async function createMemberCabinet(guild, member, { icName = null, staticId = nu
   return cabinet;
 }
 
-// Name and static changed by the administration on the site: saved (the
-// events list, profile and the rest read them from here), and the channel
-// renamed to match. Null when the member has no cabinet.
+// Update the character details and rename the cabinet channel.
 async function updateCabinet(guild, discordId, { icName = null, staticId = null } = {}) {
   const cabinet = await getCabinet(guild.id, discordId);
   if (!cabinet) return null;
@@ -529,18 +526,16 @@ async function postWarnNotice(guild, member, warning, { removalCondition = null,
   if (!cabinet) return null;
   const channel = await fetchChannel(guild, cabinet.channelId);
   if (!channel) return null;
-  // Written by whoever gives the warn (the /warn "condition" or the site).
-  const condition = removalCondition;
   const active = count ?? (getWarnings(guild.id)[member.id]?.active?.length ?? 0);
   const embed = new EmbedBuilder()
     .setColor(0xeb5757)
     .setTitle("ВЫ ПОЛУЧИЛИ ВАРН")
     .setDescription(formatText("**<@{0}>, вам выдан варн по причине:**\n> {1}", [member.id, clip(warning.reason || "—", 1500)]))
     .addFields(
-      { name: "Выдал", value: warning.issuedBy && warning.issuedBy !== "system" ? `<@${warning.issuedBy}>` : "Автомодерация", inline: true },
+      { name: "Выдал", value: warning.issuedBy && warning.issuedBy !== "system" ? `<@${warning.issuedBy}>` : "Система", inline: true },
       { name: "Когда", value: timestamp(warning.issuedAt), inline: true },
       { name: "Активных варнов", value: `${active}/3`, inline: true },
-      { name: "Условие снятия", value: clip(condition || "Не указано — уточните у администрации в ветке ниже.", 1024) }
+      { name: "Условие снятия", value: clip(removalCondition || "Не указано — уточните у администрации в ветке ниже.", 1024) }
     )
     .setFooter({ text: "Выполните условие и отправьте доказательства в ветку под этим сообщением. Сообщение исчезнет, когда варн снимут." });
   const message = await channel.send({ content: `<@${member.id}>`, embeds: [embed] });
@@ -562,7 +557,6 @@ async function postWarnNotice(guild, member, warning, { removalCondition = null,
 async function onWarnIssued(member, warning, { removalCondition = null, count = null } = {}) {
   await postWarnNotice(member.guild, member, warning, { removalCondition, count }).catch((error) =>
     console.error(`[${member.guild.id}] Warn notice failed:`, error));
-  await refreshCabinetProfile(member.guild, member.id).catch(() => null);
 }
 
 async function deleteNoticeMessage(guild, notice) {
@@ -585,14 +579,13 @@ async function onWarnRemoved(guild, discordId) {
     for (const notice of notices) {
       if (!activeIssuedAt.has(notice.issuedAt)) await deleteNoticeMessage(guild, notice);
     }
-    await refreshCabinetProfile(guild, discordId);
   } catch (error) {
     console.error(`[${guild.id}] Warn notice cleanup failed:`, error);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Events ("сборы")
+// Application interviews
 // ---------------------------------------------------------------------------
 
 async function callToInterview(guild, application, calledBy, thread = null) {
@@ -647,7 +640,7 @@ async function handleFeatureInteraction(interaction) {
     const member = await guild.members.fetch(memberId).catch(() => null);
     const cabinet = await getCabinet(guild.id, memberId);
     if (!member || !cabinet) return replyEphemeral(interaction, "Участник не найден.");
-    return interaction.reply({ embeds: [buildProfileEmbed(guild, member, cabinet)], components: [profileButtonsRow(guild.id, memberId)], flags: MessageFlags.Ephemeral });
+    return interaction.reply({ embeds: [buildProfileEmbed(guild, member, cabinet)], components: [profileButtonsRow(memberId)], flags: MessageFlags.Ephemeral });
   }
 
   if (scope === "cabinet" && action === "history" && interaction.isButton()) {
@@ -741,19 +734,15 @@ module.exports = {
   deleteCabinet,
   updateCabinet,
   getCabinet,
-  listCabinets,
   migrateCabinets,
   syncCabinetPermissions,
   onMemberRolesChanged,
   onMemberLeft,
-  characterFromApplications,
   // warns
   onWarnIssued,
   onWarnRemoved,
   // interview
   callToInterview,
   // panels
-  buildAfkStaticPanel,
-  // for tests
-  _internal: { saveCabinet, listNotices, cabinetChannelName }
+  buildAfkStaticPanel
 };

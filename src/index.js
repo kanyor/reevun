@@ -231,9 +231,7 @@ const client = new Client({
   allowedMentions: { parse: ["users"], repliedUser: false }
 });
 
-// "Повторная заявка после отказа": in
-// minutes when the dashboard set it so (any unit: minutes to months), else
-// the older whole-days setting.
+// Prefer the configured retry delay in minutes, with a fallback for older records.
 function applicationRetryMinutes(guildId) {
   const config = getGuildConfig(guildId);
   if (Number.isInteger(config.applicationRetryMinutes)) return config.applicationRetryMinutes;
@@ -509,8 +507,7 @@ function rankRoleIdsFor(guildId, rank) {
 // Who may run the action (administration, recruiters) is checked before
 // this; here, the people involved: nobody changes the roles of someone at
 // or above them (only the owner may), and no role managed by an
-// integration is ever given or taken. Which roles are ranks is the owner's
-// choice on the dashboard.
+// integration is ever given or taken.
 async function assertCanManageRankRoles(member, roleIds, actorId) {
   const actor = actorId && await member.guild.members.fetch(actorId).catch(() => null);
   if (!actor) throw new Error("Участник не найден на сервере");
@@ -599,7 +596,7 @@ function releaseTicketAction(ticketKey) {
 }
 
 // Accent color for the bot's "system" (neutral, non-status) embeds and
-// containers - configurable per guild via the dashboard. Never used for
+// containers, configurable per guild in /settings. Never used for
 // status colors (success/error/warning/info), those stay fixed.
 function systemColor(guildId) {
   const hex = getGuildConfig(guildId).systemMessageColor;
@@ -658,7 +655,7 @@ function getWarnCountFromMemberRoles(member) {
   return 0;
 }
 
-function normalizeWarningsForRole(userId, warnCount, existingWarnings, guildId) {
+function normalizeWarningsForRole(warnCount, existingWarnings, guildId) {
   if (warnCount <= 0) return [];
 
   const current = Array.isArray(existingWarnings) ? existingWarnings.slice(0, warnCount) : [];
@@ -685,7 +682,7 @@ async function syncWarningsFromMemberRoles(member) {
   warnings[member.id].history ??= [];
   const warnCount = warnCountFromRoles(member, warnings[member.id].active.length);
   if (warnings[member.id].active.length === warnCount) return warnCount;
-  warnings[member.id].active = normalizeWarningsForRole(member.id, warnCount, warnings[member.id].active, member.guild.id);
+  warnings[member.id].active = normalizeWarningsForRole(warnCount, warnings[member.id].active, member.guild.id);
 
   await saveWarnings(member.guild.id, warnings, [member.id]);
   return warnCount;
@@ -866,13 +863,12 @@ function buildApplicationMessagePayload(application, user = null) {
   };
 }
 
-function buildApplicationDmEmbed(application, title, description, color, fields = []) {
+function buildApplicationDmEmbed(title, description, color, fields = []) {
   return new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
     .setDescription(description)
-    .addFields(fields)
-    ;
+    .addFields(fields);
 }
 
 function embedToComponentPayload(embed, actionRows = []) {
@@ -916,17 +912,7 @@ function applicationInfoText(guildId) {
   );
 }
 
-// The "О системе" button - explains how review actually works, for
-// someone who's never dealt with the bot before. Deliberately no
-// technical detail (channels, buttons, statuses) - just what happens and
-// in what order.
-// Department-driven: any department configured for this guild becomes an
-// application section (name, open/closed, everything editable from the
-// dashboard). A guild with zero departments
-// (new, or departments explicitly disabled) gets one generic "apply to
-// the family" button instead of a section picker.
-// A department with its own questions asks those; every other application
-// (including the no-department flow) asks the guild's standard questions.
+// Prefer the department form when it has custom questions.
 function applicationQuestionsFor(guildId, department) {
   return department?.questions?.length ? department.questions : getGuildConfig(guildId).standardQuestions;
 }
@@ -1026,8 +1012,7 @@ function supportTypeTitle() {
   return "Обращение";
 }
 
-// The guild's configured request types (dashboard: Settings > request
-// settings), including disabled ones so existing tickets keep their label.
+// Include disabled request types so previous tickets keep their label.
 function findSupportType(guildId, type) {
   return getGuildConfig(guildId).supportTypes.find((entry) => entry.id === type) ?? null;
 }
@@ -1079,14 +1064,13 @@ function buildSupportPanel(guildId) {
   return { content: null, embeds: [], components: [container], flags: MessageFlags.IsComponentsV2 };
 }
 
-// The dashboard's "Условия снятия варнов" as an embed field, or null when
-// none are set - the section is then left out instead of saying it's empty.
+// Show a field only when warning removal conditions are configured.
 function warnRemovalConditionsField(guildId, name) {
   const conditions = getGuildConfig(guildId).warnRemovalConditions ?? [];
   return conditions.length ? { name, value: conditions.map((line) => `• ${line}`).join("\n") } : null;
 }
 
-// The dashboard's "Условия повышения" as bullet lines, or null when none are set.
+// Format the configured rank-up conditions.
 function rankUpConditionsText(guildId) {
   const conditions = getGuildConfig(guildId).rankUpConditions ?? [];
   return conditions.length ? conditions.map((line) => `• ${line}`).join("\n") : null;
@@ -1390,7 +1374,6 @@ async function rejectApplication(guild, thread, applicationKey, application, { r
   await dmUserEmbed(
     user,
     buildApplicationDmEmbed(
-      application,
       formatText("Заявка {0} отклонена", [application.uid]),
       msg("application.rejected.dm", { retryIn: applicationRetryInText(guild.id) }),
       0xeb5757
@@ -1420,10 +1403,7 @@ async function rejectApplication(guild, thread, applicationKey, application, { r
   }
 }
 
-// With standard reasons configured (dashboard: Recruiting -> "Причины
-// отказа"), the reviewer picks one from a list - so rejections read the same
-// across reviewers - and may add a short comment. Without any, a free-text
-// reason as before.
+// An empty list lets reviewers enter a free-text rejection reason.
 function applicationRejectReasons(guildId) {
   return (getGuildConfig(guildId).rejectReasons ?? []).filter((line) => typeof line === "string" && line.trim()).slice(0, 25);
 }
@@ -1475,7 +1455,7 @@ function readApplicationRejectReason(interaction) {
 }
 
 // Why a request type isn't open to this member (its rank range, role and
-// warning rules from the site), or null when it is.
+// warning rules), or null when it is.
 function supportTypeDenial(type, member) {
   if (!type || type.enabled === false) return "Этот тип заявки сейчас отключён.";
   const guildId = member.guild.id;
@@ -1940,7 +1920,6 @@ async function createGeneralSupportTicket(interaction, requestType, details) {
   await dmUserEmbed(
     interaction.user,
     buildApplicationDmEmbed(
-      ticket,
       "Обращение создано",
       msg("ticket.create.dm", { channel: String(channel) }),
       0x56ccf2
@@ -1992,7 +1971,7 @@ async function synchronizeStoredTicketThreads(guild) {
   let applicationsChanged = false;
   // An application stored twice under one number (a copy recovered from its
   // thread next to the real record): the open copy of a decided application
-  // is dropped, so it doesn't hang as "open" on the site.
+  // is dropped to preserve the decided record.
   const byUid = new Map();
   for (const [key, application] of Object.entries(applications)) {
     if (application.guildId !== guild.id || !application.uid) continue;
@@ -2030,7 +2009,7 @@ async function synchronizeStoredTicketThreads(guild) {
     const channel = await guild.channels.fetch(application.channelId).catch(() => null);
     if (!channel?.isThread()) continue;
     // Its thread was locked by hand in Discord (not with the bot's buttons):
-    // the application counts as closed, so it doesn't hang open on the site.
+    // record the application as closed.
     if (["new", "in_review"].includes(application.status) && channel.locked) {
       console.log(`[${guild.id}] ${application.uid}: ${application.status} but its thread is locked - marking closed`);
       application.status = "closed";
@@ -2811,7 +2790,6 @@ async function acceptApplication(interaction, uid, rank) {
   await dmUserEmbed(
     user,
     buildApplicationDmEmbed(
-      application,
       formatText("Заявка {0} принята", [application.uid]),
       msg("application.accepted.dm", { adminMention: `<@${interaction.user.id}>` }),
       0x27ae60
@@ -3884,7 +3862,6 @@ async function handleInteraction(interaction) {
     await dmUserEmbed(
       interaction.user,
       buildApplicationDmEmbed(
-        application,
         "Заявка создана",
         msg("application.submitted.dm", { guildName: interaction.guild.name }),
         0x56ccf2,

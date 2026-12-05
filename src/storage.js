@@ -448,9 +448,7 @@ const EMPTY_GUILD_CONFIG = {
   rejectReasons: [],
   afkMaxHours: 4,
 };
-// A guild with no row yet (bot just joined, dashboard not configured) gets
-// an empty-but-shaped config rather than undefined, so callers can always
-// read e.g. `.leadershipRoleIds` without a null check.
+// New servers use the default configuration until their first save.
 function getGuildConfig(guildId) { return state.guildConfigs[guildId] ?? EMPTY_GUILD_CONFIG; }
 
 // Registers a guild the bot is in (called on boot for every guild already
@@ -495,8 +493,6 @@ const GUILD_CONFIG_COLUMNS = {
   logCommandUsage: "log_command_usage",
   systemMessageColor: "system_message_color",
   familyName: "family_name",
-  multiServer: "multi_server",
-  rpServers: "rp_servers",
   joinCriteriaAgeMin: "join_criteria_age_min",
   joinCriteriaAgeMax: "join_criteria_age_max",
   joinCriteriaReviewTime: "join_criteria_review_time",
@@ -568,7 +564,7 @@ function updateGuildConfig(guildId, patch) {
   for (const [jsKey, column] of Object.entries(GUILD_CONFIG_COLUMNS)) {
     if (!(jsKey in patch)) continue;
     params.push(
-      ["rankRoleIds", "warnRoleIds", "moduleStates", "standardQuestions", "characterQuestion", "supportTypes", "warnRemovalConditions", "rankUpConditions", "rejectReasons", "rpServers"].includes(jsKey) ? JSON.stringify(patch[jsKey]) : patch[jsKey]
+      ["rankRoleIds", "warnRoleIds", "moduleStates", "standardQuestions", "characterQuestion", "supportTypes", "warnRemovalConditions", "rankUpConditions", "rejectReasons"].includes(jsKey) ? JSON.stringify(patch[jsKey]) : patch[jsKey]
     );
     setClauses.push(`${column} = $${params.length}`);
   }
@@ -595,8 +591,6 @@ function readDepartment(row, guildId) {
     name: row.name,
     memberDiscordIds: row.member_discord_ids ?? [],
     recruitmentOpen: row.recruitment_open,
-    // Multi-server: the RP server it recruits for (null: every server).
-    rpServerId: row.rp_server_id ?? null,
     // Supply defaults for older forms.
     questions: withoutFileUploads(row.questions ?? [])
       .filter((q) => q && typeof q.label === "string")
@@ -611,7 +605,7 @@ function readDepartment(row, guildId) {
 
 async function getDepartmentsForGuild(guildId) {
   const { rows } = await pool.query(
-    `SELECT id, name, member_discord_ids, recruitment_open, questions, rp_server_id FROM guild_departments WHERE guild_id = $1 ORDER BY id`,
+    `SELECT id, name, member_discord_ids, recruitment_open, questions FROM guild_departments WHERE guild_id = $1 ORDER BY id`,
     [guildId]
   );
   return rows.map((row) => readDepartment(row, guildId));
@@ -619,16 +613,16 @@ async function getDepartmentsForGuild(guildId) {
 
 async function getDepartmentById(guildId, departmentId) {
   const { rows } = await pool.query(
-    `SELECT id, name, member_discord_ids, recruitment_open, questions, rp_server_id FROM guild_departments WHERE guild_id = $1 AND id = $2`,
+    `SELECT id, name, member_discord_ids, recruitment_open, questions FROM guild_departments WHERE guild_id = $1 AND id = $2`,
     [guildId, departmentId]
   );
   return rows[0] ? readDepartment(rows[0], guildId) : null;
 }
 
-async function createDepartmentForGuild(guildId, name, rpServerId = null) {
+async function createDepartmentForGuild(guildId, name) {
   const { rows } = await pool.query(
-    `INSERT INTO guild_departments (guild_id, name, rp_server_id) VALUES ($1, $2, $3) RETURNING id, name, member_discord_ids, recruitment_open, questions, rp_server_id`,
-    [guildId, name, rpServerId]
+    `INSERT INTO guild_departments (guild_id, name) VALUES ($1, $2) RETURNING id, name, member_discord_ids, recruitment_open, questions`,
+    [guildId, name]
   );
   return readDepartment(rows[0], guildId);
 }
@@ -637,9 +631,8 @@ async function deleteDepartmentForGuild(guildId, departmentId) {
   await pool.query(`DELETE FROM guild_departments WHERE guild_id = $1 AND id = $2`, [guildId, departmentId]);
 }
 
-// Questions are capped at 4 here too (not just in the dashboard UI) since a
-// 5th modal field is always the fixed IC-name/level/Static-ID one.
-async function updateDepartmentForGuild(guildId, departmentId, { name, memberDiscordIds, memberChanges, recruitmentOpen, questions, rpServerId }) {
+// Reserve the fifth form field for the character details.
+async function updateDepartmentForGuild(guildId, departmentId, { name, memberDiscordIds, memberChanges, recruitmentOpen, questions }) {
   const setClauses = [];
   const params = [guildId, departmentId];
   if (name !== undefined) {
@@ -665,14 +658,10 @@ async function updateDepartmentForGuild(guildId, departmentId, { name, memberDis
     params.push(JSON.stringify(questions.slice(0, 4)));
     setClauses.push(`questions = $${params.length}::jsonb`);
   }
-  if (rpServerId !== undefined) {
-    params.push(rpServerId);
-    setClauses.push(`rp_server_id = $${params.length}`);
-  }
   if (!setClauses.length) return getDepartmentById(guildId, departmentId);
   const { rows } = await pool.query(
     `UPDATE guild_departments SET ${setClauses.join(", ")} WHERE guild_id = $1 AND id = $2
-     RETURNING id, name, member_discord_ids, recruitment_open, questions, rp_server_id`,
+     RETURNING id, name, member_discord_ids, recruitment_open, questions`,
     params
   );
   return rows[0] ? readDepartment(rows[0], guildId) : null;

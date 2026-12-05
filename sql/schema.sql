@@ -219,8 +219,6 @@ CREATE TABLE IF NOT EXISTS guild_departments (
   -- buildApplicationModal). [{"id", "label", "style": "short"|"paragraph",
   -- "required"}]. Empty means "use the default question set".
   questions           JSONB NOT NULL DEFAULT '[]'::jsonb,
-  -- Multi-server families: the RP server this department recruits for.
-  rp_server_id        TEXT,
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS guild_departments_guild_id_idx ON guild_departments (guild_id);
