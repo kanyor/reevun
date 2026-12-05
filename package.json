@@ -1,7 +1,7 @@
 {
   "name": "Reevun",
-  "version": "3.5.12+2026",
-  "releaseLabel": "3.05.12/2026",
+  "version": "3.5.12",
+  "releaseLabel": "3.05.12",
   "private": true,
   "license": "MIT",
   "description": "Reevun is a universal bot for managing families on Discord.",
