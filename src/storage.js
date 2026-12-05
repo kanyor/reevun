@@ -6,9 +6,6 @@ function emptyState() {
   return {
     applications: {},
     guildConfigs: {}, // guildId -> per-guild config
-    guildSecuritySettings: {}, // guildId -> moderator/mute/automod-toggle config
-    automodFilterConfigs: {}, // guildId -> filterType -> per-filter automod config
-    messageTemplates: {}, // guildId -> templateKey -> overridden content (see message-templates.js)
     ranks: {},
     supportTickets: {},
     users: {},
@@ -154,6 +151,7 @@ async function loadState(target = state) {
   for (const row of guildConfigRows) {
     target.guildConfigs[row.guild_id] = {
       leadershipRoleIds: row.leadership_role_ids ?? [],
+      leadershipRolePermissions: row.leadership_role_permissions ?? {},
       rankRoleIds: row.rank_role_ids ?? {},
       warnRoleIds: row.warn_role_ids ?? {},
       verifiedMemberRoleId: row.verified_member_role_id,
@@ -165,15 +163,7 @@ async function loadState(target = state) {
       afkPanelChannelId: row.afk_panel_channel_id ?? null,
       cabinetCategoryId: row.cabinet_category_id ?? null,
       cabinetExtraCategoryIds: row.cabinet_extra_category_ids ?? [],
-      gatheringChannelId: row.gathering_channel_id ?? null,
       interviewVoiceChannelId: row.interview_voice_channel_id ?? null,
-      eventPingRoleId: row.event_ping_role_id ?? null,
-      eventPingCount: row.event_ping_count ?? 4,
-      eventReminderMinutes: row.event_reminder_minutes ?? 15,
-      eventDeclineReasonRequired: row.event_decline_reason_required !== false,
-      eventAutoCloseHours: row.event_auto_close_hours ?? null,
-      eventDefaultKind: row.event_default_kind ?? null,
-      eventDefaultSlotLimit: row.event_default_slot_limit ?? null,
       warnPunishmentMode: row.warn_punishment_mode,
       warnPunishmentRoleId: row.warn_punishment_role_id,
       defaultRoleIds: row.default_role_ids ?? [],
@@ -185,10 +175,8 @@ async function loadState(target = state) {
       protectedRoleIds: row.protected_role_ids ?? [],
       logCommandUsage: row.log_command_usage ?? false,
       restoreWarningsOnRejoin: row.restore_warnings_on_rejoin ?? false,
-      restoreMuteOnRejoin: row.restore_mute_on_rejoin ?? false,
       systemMessageColor: row.system_message_color,
       familyName: row.family_name,
-      rpServerLabel: row.rp_server_label,
       multiServer: row.multi_server === true,
       rpServers: row.rp_servers ?? [],
       joinCriteriaAgeMin: row.join_criteria_age_min,
@@ -198,7 +186,6 @@ async function loadState(target = state) {
       standardQuestions: row.standard_questions?.length ? withoutFileUploads(row.standard_questions) : DEFAULT_STANDARD_QUESTIONS,
       characterQuestion: row.character_question ?? DEFAULT_CHARACTER_QUESTION,
       supportTypes: (row.support_types ?? DEFAULT_SUPPORT_TYPES).map((type) => ({ ...type, questions: withoutFileUploads(type.questions ?? []) })),
-      interfaceLanguage: row.interface_language ?? "ru",
       recruitmentOpen: row.recruitment_open !== false,
       moduleStates: row.module_states ?? {},
       warnRemovalConditions: row.warn_removal_conditions ?? [],
@@ -208,54 +195,7 @@ async function loadState(target = state) {
       applicationRetryMinutes: row.application_retry_minutes ?? null,
       rejectReasons: row.reject_reasons ?? [],
       afkMaxHours: row.afk_max_hours ?? 4,
-      setupCompleted: row.setup_completed === true
     };
-  }
-
-  const { rows: securityRows } = await pool.query("SELECT * FROM guild_security_settings");
-  for (const row of securityRows) {
-    target.guildSecuritySettings[row.guild_id] = {
-      moderatorRoleIds: row.moderator_role_ids ?? [],
-      ignoreCommandCooldownForMods: row.ignore_command_cooldown_for_mods,
-      allowHigherModsToModerateLower: row.allow_higher_mods_to_moderate_lower,
-      filterLinks: row.filter_links,
-      filterInvites: row.filter_invites,
-      filterScamLinks: row.filter_scam_links,
-      filterBadWords: row.filter_bad_words,
-      filterCapsLock: row.filter_caps_lock,
-      filterMentionSpam: row.filter_mention_spam,
-      muteMode: row.mute_mode,
-      muteRoleId: row.mute_role_id,
-      muteBlocksReactions: row.mute_blocks_reactions,
-      banMode: row.ban_mode,
-      banRoleId: row.ban_role_id,
-      banDeleteMessages: row.ban_delete_messages ?? false,
-      trustedAdminRoleIds: row.trusted_admin_role_ids ?? [],
-      rolePermissions: row.role_permissions ?? {}
-    };
-  }
-
-  const { rows: automodRows } = await pool.query("SELECT * FROM automod_filter_config");
-  for (const row of automodRows) {
-    target.automodFilterConfigs[row.guild_id] ??= {};
-    target.automodFilterConfigs[row.guild_id][row.filter_type] = {
-      deleteMessage: row.delete_message,
-      punishment: row.punishment,
-      strategy: row.strategy,
-      list: row.list ?? [],
-      notifyUser: row.notify_user,
-      ignoreAdminsAndMods: row.ignore_admins_and_mods,
-      targetRoleIds: row.target_role_ids ?? [],
-      ignoredRoleIds: row.ignored_role_ids ?? [],
-      targetChannelIds: row.target_channel_ids ?? [],
-      ignoredChannelIds: row.ignored_channel_ids ?? []
-    };
-  }
-
-  const { rows: messageTemplateRows } = await pool.query("SELECT * FROM guild_message_templates");
-  for (const row of messageTemplateRows) {
-    target.messageTemplates[row.guild_id] ??= {};
-    target.messageTemplates[row.guild_id][row.template_key] = row.content;
   }
 
   const { rows: users } = await pool.query("SELECT * FROM users");
@@ -266,9 +206,6 @@ async function loadState(target = state) {
   // rank_logs and warning_logs are merged into one user_logs table, discriminated
   // by log_type — both are the same shape (who, when, which admin, why), just
   // with a few type-specific columns left null on the other type's rows.
-  // Only rank and warn history live in memory - config-change and blacklist
-  // entries are read straight from the table by the audit log, and loading
-  // them here too would make every reload slower as they pile up.
   const { rows: logRows } = await pool.query(
     "SELECT * FROM user_logs WHERE log_type IN ('rank', 'warn') ORDER BY created_at, id"
   );
@@ -466,6 +403,7 @@ const DEFAULT_SUPPORT_TYPES = [
 
 const EMPTY_GUILD_CONFIG = {
   leadershipRoleIds: [],
+  leadershipRolePermissions: {},
   rankRoleIds: {},
   warnRoleIds: {},
   verifiedMemberRoleId: null,
@@ -477,15 +415,7 @@ const EMPTY_GUILD_CONFIG = {
   afkPanelChannelId: null,
   cabinetCategoryId: null,
   cabinetExtraCategoryIds: [],
-  gatheringChannelId: null,
   interviewVoiceChannelId: null,
-  eventPingRoleId: null,
-  eventPingCount: 4,
-  eventReminderMinutes: 15,
-  eventDeclineReasonRequired: true,
-  eventAutoCloseHours: null,
-  eventDefaultKind: null,
-  eventDefaultSlotLimit: null,
   warnPunishmentMode: "stripRoles",
   warnPunishmentRoleId: null,
   defaultRoleIds: [],
@@ -496,11 +426,9 @@ const EMPTY_GUILD_CONFIG = {
   exemptRoleIds: [],
   protectedRoleIds: [],
   restoreWarningsOnRejoin: false,
-  restoreMuteOnRejoin: false,
   logCommandUsage: false,
   systemMessageColor: "#79040C",
   familyName: null,
-  rpServerLabel: null,
   multiServer: false,
   rpServers: [],
   joinCriteriaAgeMin: null,
@@ -510,7 +438,6 @@ const EMPTY_GUILD_CONFIG = {
   standardQuestions: DEFAULT_STANDARD_QUESTIONS,
   characterQuestion: DEFAULT_CHARACTER_QUESTION,
   supportTypes: DEFAULT_SUPPORT_TYPES,
-  interfaceLanguage: "ru",
   recruitmentOpen: true,
   moduleStates: {},
   warnRemovalConditions: [],
@@ -520,85 +447,11 @@ const EMPTY_GUILD_CONFIG = {
   applicationRetryMinutes: null,
   rejectReasons: [],
   afkMaxHours: 4,
-  setupCompleted: false
 };
 // A guild with no row yet (bot just joined, dashboard not configured) gets
 // an empty-but-shaped config rather than undefined, so callers can always
 // read e.g. `.leadershipRoleIds` without a null check.
 function getGuildConfig(guildId) { return state.guildConfigs[guildId] ?? EMPTY_GUILD_CONFIG; }
-
-const EMPTY_SECURITY_SETTINGS = {
-  moderatorRoleIds: [],
-  ignoreCommandCooldownForMods: false,
-  allowHigherModsToModerateLower: false,
-  filterLinks: false,
-  filterInvites: true,
-  filterScamLinks: true,
-  filterBadWords: false,
-  filterCapsLock: false,
-  filterMentionSpam: false,
-  muteMode: "timeout",
-  muteRoleId: null,
-  muteBlocksReactions: false,
-  banMode: "ban",
-  banRoleId: null,
-  banDeleteMessages: false,
-  trustedAdminRoleIds: [],
-  rolePermissions: {}
-};
-function getSecuritySettings(guildId) { return state.guildSecuritySettings[guildId] ?? EMPTY_SECURITY_SETTINGS; }
-
-const EMPTY_AUTOMOD_FILTER_CONFIG = {
-  deleteMessage: true,
-  punishment: "none",
-  strategy: "blocklist",
-  list: [],
-  notifyUser: false,
-  ignoreAdminsAndMods: false,
-  targetRoleIds: [],
-  ignoredRoleIds: [],
-  targetChannelIds: [],
-  ignoredChannelIds: []
-};
-function getAutomodFilterConfig(guildId, filterType) {
-  return state.automodFilterConfigs[guildId]?.[filterType] ?? EMPTY_AUTOMOD_FILTER_CONFIG;
-}
-// All configured filters for a guild, keyed by filter type - a filter with
-// no saved row just isn't in this map, callers fall back to
-// EMPTY_AUTOMOD_FILTER_CONFIG for it same as getAutomodFilterConfig does.
-function getAutomodFilterConfigsForGuild(guildId) {
-  return state.automodFilterConfigs[guildId] ?? {};
-}
-
-// See src/message-templates.js for the registry these overrides layer on
-// top of - a missing key here just means "use the registry default".
-function getMessageTemplateOverride(guildId, key) {
-  return state.messageTemplates[guildId]?.[key] ?? null;
-}
-function getMessageTemplateOverridesForGuild(guildId) {
-  return state.messageTemplates[guildId] ?? {};
-}
-// content === null resets to the registry default (deletes the override
-// row) instead of storing an empty string. Updates the in-memory cache
-// immediately, same reasoning as updateGuildConfig above.
-function setMessageTemplateOverride(guildId, key, content) {
-  state.messageTemplates[guildId] ??= {};
-  if (content === null) {
-    delete state.messageTemplates[guildId][key];
-    return queueWrite("delete message template override", () =>
-      pool.query(`DELETE FROM guild_message_templates WHERE guild_id = $1 AND template_key = $2`, [guildId, key])
-    );
-  }
-  state.messageTemplates[guildId][key] = content;
-  return queueWrite("upsert message template override", () =>
-    pool.query(
-      `INSERT INTO guild_message_templates (guild_id, template_key, content)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (guild_id, template_key) DO UPDATE SET content = EXCLUDED.content, updated_at = now()`,
-      [guildId, key, content]
-    )
-  );
-}
 
 // Registers a guild the bot is in (called on boot for every guild already
 // joined, and on guildCreate for one newly joined) - every other
@@ -615,9 +468,6 @@ function upsertGuild({ id, name, icon = null, ownerDiscordId = null }) {
   );
 }
 
-// Column-name map so the API layer can accept camelCase field names
-// (matching the web dashboard's own naming) without duplicating this
-// mapping there too.
 const GUILD_CONFIG_COLUMNS = {
   leadershipRoleIds: "leadership_role_ids",
   rankRoleIds: "rank_role_ids",
@@ -631,15 +481,7 @@ const GUILD_CONFIG_COLUMNS = {
   afkPanelChannelId: "afk_panel_channel_id",
   cabinetCategoryId: "cabinet_category_id",
   cabinetExtraCategoryIds: "cabinet_extra_category_ids",
-  gatheringChannelId: "gathering_channel_id",
   interviewVoiceChannelId: "interview_voice_channel_id",
-  eventPingRoleId: "event_ping_role_id",
-  eventPingCount: "event_ping_count",
-  eventReminderMinutes: "event_reminder_minutes",
-  eventDeclineReasonRequired: "event_decline_reason_required",
-  eventAutoCloseHours: "event_auto_close_hours",
-  eventDefaultKind: "event_default_kind",
-  eventDefaultSlotLimit: "event_default_slot_limit",
   warnPunishmentMode: "warn_punishment_mode",
   warnPunishmentRoleId: "warn_punishment_role_id",
   defaultRoleIds: "default_role_ids",
@@ -650,11 +492,9 @@ const GUILD_CONFIG_COLUMNS = {
   exemptRoleIds: "exempt_role_ids",
   protectedRoleIds: "protected_role_ids",
   restoreWarningsOnRejoin: "restore_warnings_on_rejoin",
-  restoreMuteOnRejoin: "restore_mute_on_rejoin",
   logCommandUsage: "log_command_usage",
   systemMessageColor: "system_message_color",
   familyName: "family_name",
-  rpServerLabel: "rp_server_label",
   multiServer: "multi_server",
   rpServers: "rp_servers",
   joinCriteriaAgeMin: "join_criteria_age_min",
@@ -664,7 +504,6 @@ const GUILD_CONFIG_COLUMNS = {
   standardQuestions: "standard_questions",
   characterQuestion: "character_question",
   supportTypes: "support_types",
-  interfaceLanguage: "interface_language",
   recruitmentOpen: "recruitment_open",
   moduleStates: "module_states",
   warnRemovalConditions: "warn_removal_conditions",
@@ -674,168 +513,35 @@ const GUILD_CONFIG_COLUMNS = {
   applicationRetryMinutes: "application_retry_minutes",
   rejectReasons: "reject_reasons",
   afkMaxHours: "afk_max_hours",
-  setupCompleted: "setup_completed"
 };
-
-const SECURITY_SETTINGS_COLUMNS = {
-  moderatorRoleIds: "moderator_role_ids",
-  ignoreCommandCooldownForMods: "ignore_command_cooldown_for_mods",
-  allowHigherModsToModerateLower: "allow_higher_mods_to_moderate_lower",
-  filterLinks: "filter_links",
-  filterInvites: "filter_invites",
-  filterScamLinks: "filter_scam_links",
-  filterBadWords: "filter_bad_words",
-  filterCapsLock: "filter_caps_lock",
-  filterMentionSpam: "filter_mention_spam",
-  muteMode: "mute_mode",
-  muteRoleId: "mute_role_id",
-  muteBlocksReactions: "mute_blocks_reactions",
-  banMode: "ban_mode",
-  banRoleId: "ban_role_id",
-  banDeleteMessages: "ban_delete_messages",
-  trustedAdminRoleIds: "trusted_admin_role_ids",
-  rolePermissions: "role_permissions"
-};
-
-// Same partial-update shape as updateGuildConfig - merges into the cache
-// immediately, queues the actual write.
-function updateSecuritySettings(guildId, patch) {
-  const current = getSecuritySettings(guildId);
-  const merged = { ...current, ...patch };
-  state.guildSecuritySettings[guildId] = merged;
-
-  const setClauses = [];
-  const params = [guildId];
-  for (const [jsKey, column] of Object.entries(SECURITY_SETTINGS_COLUMNS)) {
-    if (!(jsKey in patch)) continue;
-    params.push(jsKey === "rolePermissions" ? JSON.stringify(patch[jsKey]) : patch[jsKey]);
-    setClauses.push(`${column} = $${params.length}`);
-  }
-  if (!setClauses.length) return Promise.resolve(merged);
-
-  return queueWrite("update guild security settings", () =>
-    pool.query(
-      `INSERT INTO guild_security_settings (guild_id) VALUES ($1)
-       ON CONFLICT (guild_id) DO NOTHING`,
-      [guildId]
-    ).then(() =>
-      pool.query(
-        `UPDATE guild_security_settings SET ${setClauses.join(", ")}, updated_at = now() WHERE guild_id = $1`,
-        params
-      )
-    )
-  ).then(() => merged);
-}
-
-const AUTOMOD_FILTER_CONFIG_COLUMNS = {
-  deleteMessage: "delete_message",
-  punishment: "punishment",
-  strategy: "strategy",
-  list: "list",
-  notifyUser: "notify_user",
-  ignoreAdminsAndMods: "ignore_admins_and_mods",
-  targetRoleIds: "target_role_ids",
-  ignoredRoleIds: "ignored_role_ids",
-  targetChannelIds: "target_channel_ids",
-  ignoredChannelIds: "ignored_channel_ids"
-};
-
-function updateAutomodFilterConfig(guildId, filterType, patch) {
-  const current = getAutomodFilterConfig(guildId, filterType);
-  const merged = { ...current, ...patch };
-  state.automodFilterConfigs[guildId] ??= {};
-  state.automodFilterConfigs[guildId][filterType] = merged;
-
-  const setClauses = [];
-  const params = [guildId, filterType];
-  for (const [jsKey, column] of Object.entries(AUTOMOD_FILTER_CONFIG_COLUMNS)) {
-    if (!(jsKey in patch)) continue;
-    params.push(patch[jsKey]);
-    setClauses.push(`${column} = $${params.length}`);
-  }
-  if (!setClauses.length) return Promise.resolve(merged);
-
-  return queueWrite("update automod filter config", () =>
-    pool.query(
-      `INSERT INTO automod_filter_config (guild_id, filter_type) VALUES ($1, $2)
-       ON CONFLICT (guild_id, filter_type) DO NOTHING`,
-      [guildId, filterType]
-    ).then(() =>
-      pool.query(
-        `UPDATE automod_filter_config SET ${setClauses.join(", ")}, updated_at = now() WHERE guild_id = $1 AND filter_type = $2`,
-        params
-      )
-    )
-  ).then(() => merged);
-}
 
 // Leave-snapshot for rejoin restoration - not cached (read/written rarely,
 // only around member add/remove), queried directly like the department
 // functions below.
-async function saveDepartedMemberSnapshot(guildId, discordId, { nickname, roleIds, warnings = null, muted = false }) {
+async function saveDepartedMemberSnapshot(guildId, discordId, { nickname, roleIds, warnings = null }) {
   await queueWrite("save departed member snapshot", () =>
     pool.query(
-      `INSERT INTO guild_departed_members (guild_id, discord_id, nickname, role_ids, warnings, muted, left_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now())
+      `INSERT INTO guild_departed_members (guild_id, discord_id, nickname, role_ids, warnings, left_at)
+       VALUES ($1, $2, $3, $4, $5, now())
        ON CONFLICT (guild_id, discord_id) DO UPDATE SET
          nickname = EXCLUDED.nickname, role_ids = EXCLUDED.role_ids,
-         warnings = EXCLUDED.warnings, muted = EXCLUDED.muted, left_at = now()`,
-      [guildId, discordId, nickname ?? null, roleIds ?? [], warnings ? JSON.stringify(warnings) : null, Boolean(muted)]
+         warnings = EXCLUDED.warnings, left_at = now()`,
+      [guildId, discordId, nickname ?? null, roleIds ?? [], warnings ? JSON.stringify(warnings) : null]
     )
   );
 }
 
 async function getDepartedMemberSnapshot(guildId, discordId) {
   const { rows } = await pool.query(
-    `SELECT nickname, role_ids, warnings, muted FROM guild_departed_members WHERE guild_id = $1 AND discord_id = $2`,
+    `SELECT nickname, role_ids, warnings FROM guild_departed_members WHERE guild_id = $1 AND discord_id = $2`,
     [guildId, discordId]
   );
   if (!rows[0]) return null;
   return {
     nickname: rows[0].nickname,
     roleIds: rows[0].role_ids ?? [],
-    warnings: rows[0].warnings ?? null,
-    muted: rows[0].muted ?? false
+    warnings: rows[0].warnings ?? null
   };
-}
-
-async function saveRoleMute(guildId, discordId, expiresAt) {
-  await pool.query(
-    `INSERT INTO guild_mutes (guild_id, discord_id, expires_at) VALUES ($1, $2, $3)
-     ON CONFLICT (guild_id, discord_id) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
-    [guildId, discordId, expiresAt]
-  );
-}
-
-// Clears the row only while it is still the expired one - a moderator
-// re-muting in the meantime moved expires_at forward.
-async function clearExpiredRoleMute(guildId, discordId) {
-  await pool.query(
-    `DELETE FROM guild_mutes WHERE guild_id = $1 AND discord_id = $2 AND expires_at <= now()`,
-    [guildId, discordId]
-  );
-}
-
-async function clearRoleMute(guildId, discordId) {
-  await pool.query(`DELETE FROM guild_mutes WHERE guild_id = $1 AND discord_id = $2`, [guildId, discordId]);
-}
-
-// Still-running role mute for this member, or null.
-async function getActiveRoleMute(guildId, discordId) {
-  const { rows } = await pool.query(
-    `SELECT expires_at FROM guild_mutes WHERE guild_id = $1 AND discord_id = $2 AND expires_at > now()`,
-    [guildId, discordId]
-  );
-  return rows[0] ? { expiresAt: isoDate(rows[0].expires_at) } : null;
-}
-
-// Only read here: a row is cleared (clearRoleMute) once its role really came
-// off, so a failed removal is retried on the next sweep.
-async function getExpiredRoleMutes() {
-  const { rows } = await pool.query(
-    `SELECT guild_id, discord_id FROM guild_mutes WHERE expires_at <= now()`
-  );
-  return rows.map((row) => ({ guildId: row.guild_id, userId: row.discord_id }));
 }
 
 async function clearDepartedMemberSnapshot(guildId, discordId) {
@@ -852,11 +558,6 @@ async function pruneStaleDepartedMemberSnapshots(maxAgeMs) {
   );
 }
 
-// Partial update - only the keys present in `patch` are touched, so the
-// dashboard can save one field (e.g. just the log channel) without
-// clobbering everything else. Returns the merged config immediately
-// (before the write is queued) so the caller/API response reflects it
-// right away instead of waiting on the DB round trip.
 function updateGuildConfig(guildId, patch) {
   const current = getGuildConfig(guildId);
   const merged = { ...current, ...patch };
@@ -887,126 +588,7 @@ function updateGuildConfig(guildId, patch) {
   ).then(() => merged);
 }
 
-// Reads for the web dashboard's API - these bypass the in-memory `state`
-// cache (unlike most of this file) and query Postgres directly, since the
-// dashboard wants this guild's current data on every request rather than
-// whatever was loaded at last boot/reload.
-
-// guild_members now holds live per-guild rank/warnings (see saveWarnings/
-// saveRankHistory/syncUserProfile) - username/dm_notifications stay on the
-// global `users` identity row since they don't vary per guild. The API
-// route passes the guild's LIVE Discord.js member id list (guild.members.
-// cache) so this reads current data, scoped to whoever is actually in that
-// guild right now, instead of a frozen table.
-async function getGuildMembersForApi(guildId, discordIds) {
-  if (!discordIds.length) return [];
-  const { rows } = await pool.query(
-    `SELECT u.discord_id, u.username, gm.current_rank, gm.active_warnings, gm.total_warnings
-     FROM users u
-     LEFT JOIN guild_members gm ON gm.guild_id = $1 AND gm.discord_id = u.discord_id
-     WHERE u.discord_id = ANY($2)
-     ORDER BY gm.current_rank DESC NULLS LAST, u.username`,
-    [guildId, discordIds]
-  );
-  return rows.map((row) => ({
-    discordId: row.discord_id,
-    username: row.username ?? row.discord_id,
-    rank: row.current_rank,
-    activeWarnings: row.active_warnings ?? 0,
-    totalWarnings: row.total_warnings ?? 0
-  }));
-}
-
-async function getAuditLogForGuild(guildId, limit = 50, offset = 0) {
-  const { rows } = await pool.query(
-    `SELECT id, log_type, user_id, old_rank, new_rank, administrator_id, reason, warn_action, warning_reason, old_value, new_value, created_at
-     FROM user_logs WHERE guild_id = $1 AND log_type NOT IN ('ban_added', 'ban_removed') ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
-    [guildId, limit, offset]
-  );
-  return rows.map((row) => ({
-    id: row.id,
-    logType: row.log_type,
-    userId: row.user_id,
-    oldRank: row.old_rank,
-    newRank: row.new_rank,
-    administratorId: row.administrator_id,
-    reason: row.reason,
-    warnAction: row.warn_action,
-    warningReason: row.warning_reason,
-    oldValue: row.old_value,
-    newValue: row.new_value,
-    createdAt: isoDate(row.created_at)
-  }));
-}
-
-// Dashboard-originated setting changes (Security/Settings pages etc.) -
-// there's no target member here, just an admin changing a config field, so
-// this reuses user_logs' generic shape rather than adding a whole separate
-// table: user_id doubles as the acting admin (mirrors administrator_id),
-// `reason` carries the human-readable field label, old/new_value the
-// before/after as plain text.
-async function insertConfigChangeLog(guildId, administratorId, field, oldValue, newValue) {
-  return queueWrite("config change log", () =>
-    pool.query(
-      `INSERT INTO user_logs (guild_id, log_type, user_id, administrator_id, reason, old_value, new_value)
-       VALUES ($1, 'config', $2, $2, $3, $4, $5)`,
-      [guildId, administratorId, field, oldValue, newValue]
-    )
-  );
-}
-
-async function getAfkSessionsForApi(guildId) {
-  return getActiveGameAfkSessions(guildId);
-}
-
-async function getTicketsForGuild(guildId, category) {
-  const { rows } = await pool.query(
-    category
-      ? `SELECT * FROM tickets WHERE guild_id = $1 AND category = $2 ORDER BY created_at DESC`
-      : `SELECT * FROM tickets WHERE guild_id = $1 ORDER BY created_at DESC`,
-    category ? [guildId, category] : [guildId]
-  );
-  return rows.map((row) => ({
-    id: row.id,
-    category: row.category,
-    ticketKey: row.ticket_key,
-    uid: row.uid,
-    userId: row.user_id,
-    status: row.status,
-    requestType: row.request_type,
-    departmentName: row.department_name,
-    rpServerLabel: row.rp_server_label,
-    icName: row.ic_name,
-    characterLevel: row.character_level,
-    characterStaticId: row.character_static_id,
-    oocAge: row.ooc_age,
-    details: row.details,
-    charactersLink: row.characters_link,
-    customAnswers: row.custom_answers?.length ? row.custom_answers : null,
-    decidedBy: row.decided_by,
-    decisionReason: row.decision_reason,
-    channelId: row.channel_id,
-    createdAt: isoDate(row.created_at),
-    updatedAt: isoDate(row.updated_at),
-    closedAt: isoDate(row.closed_at)
-  }));
-}
-
-// Just the channel id - the only thing the message-transcript endpoint
-// needs beyond what the list query above already returns for every row.
-async function getTicketChannelId(guildId, ticketId) {
-  const { rows } = await pool.query(
-    `SELECT channel_id FROM tickets WHERE guild_id = $1 AND id = $2`,
-    [guildId, ticketId]
-  );
-  return rows[0]?.channel_id ?? null;
-}
-
-// guildId comes from the caller (already known - every call site is itself
-// guild-scoped), not the row, since none of the SELECT/RETURNING clauses
-// below fetch guild_id - the dashboard API's Department schema requires it
-// on every department object, so it has to be filled in here.
-function departmentRowToApi(row, guildId) {
+function readDepartment(row, guildId) {
   return {
     id: row.id,
     guildId,
@@ -1015,8 +597,7 @@ function departmentRowToApi(row, guildId) {
     recruitmentOpen: row.recruitment_open,
     // Multi-server: the RP server it recruits for (null: every server).
     rpServerId: row.rp_server_id ?? null,
-    // Questions saved before styles/required existed lack those fields -
-    // fill them in, or the dashboard API rejects the whole department list.
+    // Supply defaults for older forms.
     questions: withoutFileUploads(row.questions ?? [])
       .filter((q) => q && typeof q.label === "string")
       .map((q, index) => ({
@@ -1033,7 +614,7 @@ async function getDepartmentsForGuild(guildId) {
     `SELECT id, name, member_discord_ids, recruitment_open, questions, rp_server_id FROM guild_departments WHERE guild_id = $1 ORDER BY id`,
     [guildId]
   );
-  return rows.map((row) => departmentRowToApi(row, guildId));
+  return rows.map((row) => readDepartment(row, guildId));
 }
 
 async function getDepartmentById(guildId, departmentId) {
@@ -1041,7 +622,7 @@ async function getDepartmentById(guildId, departmentId) {
     `SELECT id, name, member_discord_ids, recruitment_open, questions, rp_server_id FROM guild_departments WHERE guild_id = $1 AND id = $2`,
     [guildId, departmentId]
   );
-  return rows[0] ? departmentRowToApi(rows[0], guildId) : null;
+  return rows[0] ? readDepartment(rows[0], guildId) : null;
 }
 
 async function createDepartmentForGuild(guildId, name, rpServerId = null) {
@@ -1049,7 +630,7 @@ async function createDepartmentForGuild(guildId, name, rpServerId = null) {
     `INSERT INTO guild_departments (guild_id, name, rp_server_id) VALUES ($1, $2, $3) RETURNING id, name, member_discord_ids, recruitment_open, questions, rp_server_id`,
     [guildId, name, rpServerId]
   );
-  return departmentRowToApi(rows[0], guildId);
+  return readDepartment(rows[0], guildId);
 }
 
 async function deleteDepartmentForGuild(guildId, departmentId) {
@@ -1058,9 +639,20 @@ async function deleteDepartmentForGuild(guildId, departmentId) {
 
 // Questions are capped at 4 here too (not just in the dashboard UI) since a
 // 5th modal field is always the fixed IC-name/level/Static-ID one.
-async function updateDepartmentForGuild(guildId, departmentId, { memberDiscordIds, recruitmentOpen, questions, rpServerId }) {
+async function updateDepartmentForGuild(guildId, departmentId, { name, memberDiscordIds, memberChanges, recruitmentOpen, questions, rpServerId }) {
   const setClauses = [];
   const params = [guildId, departmentId];
+  if (name !== undefined) {
+    params.push(name);
+    setClauses.push(`name = $${params.length}`);
+  }
+  if (memberChanges !== undefined) {
+    params.push(memberChanges.add, memberChanges.remove);
+    setClauses.push(`member_discord_ids = ARRAY(
+      SELECT DISTINCT member_id FROM unnest(member_discord_ids || $${params.length - 1}::text[]) AS members(member_id)
+      WHERE member_id <> ALL($${params.length}::text[])
+    )`);
+  }
   if (memberDiscordIds !== undefined) {
     params.push(memberDiscordIds);
     setClauses.push(`member_discord_ids = $${params.length}`);
@@ -1083,7 +675,7 @@ async function updateDepartmentForGuild(guildId, departmentId, { memberDiscordId
      RETURNING id, name, member_discord_ids, recruitment_open, questions, rp_server_id`,
     params
   );
-  return rows[0] ? departmentRowToApi(rows[0], guildId) : null;
+  return rows[0] ? readDepartment(rows[0], guildId) : null;
 }
 
 // Called when an application into a department is accepted - appends
@@ -1336,9 +928,7 @@ function saveWarnings(guildId, warnings, userIds = null) {
   }, logScope("warn", guildId, userIds)));
 }
 
-// username/dm_notifications are guild-independent identity - currentRank is
-// per-guild and lives on guild_members instead (see the comment above
-// getGuildMembersForApi).
+// Profile details are shared across servers. Ranks are stored per server.
 async function syncUserProfile(guildId, userId, profile) {
   state.users[userId] ??= { dmNotifications: true };
   await pool.query(
@@ -1419,8 +1009,7 @@ function joinCharacterInfo(row) {
 }
 
 // Rewrites a category's rows (for one guild) from the in-memory state.
-// Each ticket keeps its row id across rewrites - the dashboard addresses a
-// ticket's transcript by it.
+// Keep each ticket’s row ID across rewrites.
 function replaceTicketCategory(category, insertRows, guildId = null) {
   return queueWrite(`tickets:${category}`, async () => {
     const client = await pool.connect();
@@ -1445,27 +1034,6 @@ function replaceTicketCategory(category, insertRows, guildId = null) {
     } finally {
       client.release();
     }
-  });
-}
-
-// Correct an already closed record without running Discord acceptance actions.
-// Preserve every other field, including the original decision and timestamps.
-function acceptApplicationRecordOnly(guildId, uid, expectedTicketId, expectedUserId) {
-  return queueWrite("application status correction", async () => {
-    const matches = Object.entries(state.applications).filter(([, a]) => a.guildId === guildId && a.uid === uid);
-    if (matches.length !== 1) return false;
-    const [key, application] = matches[0];
-    if (application.userId !== expectedUserId || application.status !== "rejected" || !application.closedAt) return false;
-    const result = await pool.query(
-      `UPDATE tickets SET status = 'accepted'
-       WHERE id = $1 AND guild_id = $2 AND category = 'application' AND uid = $3
-         AND user_id = $4 AND ticket_key = $5 AND status = 'rejected' AND closed_at IS NOT NULL
-       RETURNING id`,
-      [expectedTicketId, guildId, uid, expectedUserId, key]
-    );
-    if (result.rowCount !== 1) return false;
-    application.status = "accepted";
-    return true;
   });
 }
 
@@ -1546,40 +1114,23 @@ module.exports = {
   splitCharacterInfo,
   addMemberToDepartment,
   clearDepartedMemberSnapshot,
-  clearRoleMute,
-  getActiveRoleMute,
-  saveRoleMute,
-  getExpiredRoleMutes,
-  clearExpiredRoleMute,
   closeStorage,
   createDepartmentForGuild,
   deleteDepartmentForGuild,
   deleteUserProfile,
   flushStorage,
   getActiveGameAfkSessions,
-  getAfkSessionsForApi,
   getApplications,
-  acceptApplicationRecordOnly,
-  getAuditLogForGuild,
-  getAutomodFilterConfig,
-  getAutomodFilterConfigsForGuild,
   getDepartedMemberSnapshot,
   getDepartmentById,
   getDepartmentsForGuild,
   getGameAfkSession,
   getGuildConfig,
-  getGuildMembersForApi,
-  getMessageTemplateOverride,
-  getMessageTemplateOverridesForGuild,
   getRankHistory,
-  getSecuritySettings,
   getSupportTickets,
-  getTicketChannelId,
-  getTicketsForGuild,
   getUserDb,
   getWarnings,
   initStorage,
-  insertConfigChangeLog,
   pruneStaleDepartedMemberSnapshots,
   reloadStorage,
   removeGameAfkSession,
@@ -1590,12 +1141,9 @@ module.exports = {
   saveSupportTickets,
   saveUserRecord,
   saveWarnings,
-  setMessageTemplateOverride,
   syncUserProfile,
   takeExpiredGameAfkSessions,
-  updateAutomodFilterConfig,
   updateDepartmentForGuild,
   updateGuildConfig,
-  updateSecuritySettings,
   upsertGuild
 };

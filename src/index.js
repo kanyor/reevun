@@ -1,10 +1,9 @@
 require("dotenv").config();
 
 const crypto = require("node:crypto");
-const { startHealthServer } = require("./api");
+const { createServer } = require("node:http");
 const { handleDiscordSettings } = require("./discord-settings");
 const { memberCan, roleIdsWith } = require("./discord-permissions");
-const { T, runWithGuild, variantsOf } = require("./i18n");
 const {
   ActionRowBuilder,
   ButtonBuilder,
@@ -32,9 +31,8 @@ const {
   TextInputBuilder,
   TextInputStyle
 } = require("discord.js");
-const { globalCommands: slashCommandDefinitions, REEVUN_APPLICATION_ID } = require("./register-commands");
+const { globalCommands: slashCommandDefinitions } = require("./register-commands");
 const slashCommandNames = new Set(slashCommandDefinitions.map(({ name }) => name));
-const { disableRetiredAutomodRules } = require("./native-automod");
 const {
   addMemberToDepartment,
   clearDepartedMemberSnapshot,
@@ -43,14 +41,12 @@ const {
   flushStorage,
   getActiveGameAfkSessions,
   getApplications,
-  getActiveRoleMute,
   getDepartedMemberSnapshot,
   getDepartmentById,
   getDepartmentsForGuild,
   getGameAfkSession,
   getGuildConfig,
   getRankHistory,
-  getSecuritySettings,
   getSupportTickets,
   getUserDb,
   getWarnings,
@@ -67,79 +63,18 @@ const {
   saveWarnings,
   syncUserProfile,
   takeExpiredGameAfkSessions,
-  getExpiredRoleMutes,
-  clearExpiredRoleMute,
   updateDepartmentForGuild,
   updateGuildConfig,
   upsertGuild,
   splitCharacterInfo
 } = require("./storage");
 
-const { resolveMessageTemplate } = require("./message-templates");
+const { formatText, resolveMessageTemplate } = require("./message-templates");
 const features = require("./features");
-function msg(guildId, key, vars = {}) {
-  return resolveMessageTemplate(guildId, key, vars);
+function msg(key, vars = {}) {
+  return resolveMessageTemplate(key, vars);
 }
 
-const applicationEmojis = require("./application-emojis.json");
-
-const fallbackEmojis = {
-  warnings: "⚠️",
-  rank_history: "📜",
-  notifications_on: "🔔",
-  notifications_off: "🔕",
-  back: "⬅️",
-  forward: "➡️",
-  profile: "👤",
-  create_ticket: "🎫",
-  confirm: "✅",
-  cancel: "❌",
-  remove: "➖",
-  add: "➕",
-  loading: "⏳",
-  number_1: "1️⃣",
-  number_2: "2️⃣",
-  number_3: "3️⃣",
-  number_4: "4️⃣",
-  number_5: "5️⃣",
-  number_6: "6️⃣",
-  lock: "🔒",
-  unlock: "🔓",
-  afk_leave: "🌙",
-  afk_return: "☀️",
-  notice: "ℹ️",
-  recruitment: "📋",
-  disk: "💾"
-};
-
-function applicationEmoji(name) {
-  const applicationId = process.env.DISCORD_CLIENT_ID || REEVUN_APPLICATION_ID;
-  if (applicationId !== REEVUN_APPLICATION_ID) {
-    return { name: fallbackEmojis[name] ?? fallbackEmojis.notice };
-  }
-  return applicationEmojis[name] ?? applicationEmojis.notice;
-}
-
-function applicationEmojiMention(name) {
-  const emoji = applicationEmoji(name);
-  return emoji.id ? `<:${emoji.name}:${emoji.id}>` : emoji.name;
-}
-
-function loadingMessage(text) {
-  return `${applicationEmojiMention("loading")} | ${text}`;
-}
-
-function successMessage(text) {
-  return `${applicationEmojiMention("confirm")} | ${text}`;
-}
-
-function errorMessage(text) {
-  return `${applicationEmojiMention("cancel")} | ${text}`;
-}
-
-function noticeMessage(text) {
-  return `${applicationEmojiMention("notice")} | ${text}`;
-}
 
 function adminActionResult(title, completed = [], failed = []) {
   const sections = [];
@@ -147,10 +82,10 @@ function adminActionResult(title, completed = [], failed = []) {
     sections.push(`**${title}:**\n${completed.map((line) => `• ${line}`).join("\n")}`);
   }
   if (failed.length) {
-    sections.push(T("**Не выполнено:**\n{0}", [failed.map((line) => `• ${line}`).join("\n")]));
+    sections.push(formatText("**Не выполнено:**\n{0}", [failed.map((line) => `• ${line}`).join("\n")]));
   }
-  const content = sections.join("\n\n") || T("Изменения не применены.");
-  return completed.length ? successMessage(content) : noticeMessage(content);
+  const content = sections.join("\n\n") || "Изменения не применены.";
+  return completed.length ? content : content;
 }
 
 function modalCustomId(...parts) {
@@ -175,10 +110,10 @@ setInterval(() => {
   for (const [panelKey, panel] of activeAfkPanels) {
     if (confirming.has(panelKey)) continue;
     const guildId = panel.guildId;
-    runWithGuild(guildId, async () => {
-      if (!sessionsByGuild.has(guildId)) sessionsByGuild.set(guildId, getActiveGameAfkSessions(guildId));
-      await panel.editReply(buildGameAfkPanel(guildId, await sessionsByGuild.get(guildId)));
-    }).catch(() => null);
+    if (!sessionsByGuild.has(guildId)) sessionsByGuild.set(guildId, getActiveGameAfkSessions(guildId));
+    sessionsByGuild.get(guildId)
+      .then((sessions) => panel.editReply(buildGameAfkPanel(guildId, sessions)))
+      .catch(() => null);
   }
 }, AFK_PANEL_REFRESH_MS).unref();
 
@@ -188,13 +123,13 @@ function confirmationPayload(id, text) {
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(`action-confirm:${id}`)
-        .setLabel(T("Подтвердить"))
-        .setEmoji(applicationEmoji("confirm"))
+        .setLabel("Подтвердить")
+
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(`action-cancel:${id}`)
-        .setLabel(T("Отменить"))
-        .setEmoji(applicationEmoji("cancel"))
+        .setLabel("Отменить")
+
         .setStyle(ButtonStyle.Secondary)
     )],
     flags: MessageFlags.Ephemeral
@@ -206,7 +141,7 @@ function confirmationText(interaction) {
   if (interaction.isChatInputCommand()) {
     const command = interaction.commandName;
     if (command === "move" && memberCan(interaction.member, "moderation")) {
-      return T("Вы уверены, что хотите переместить всех участников из {0} в {1}?", [interaction.options.getChannel("from", true), interaction.options.getChannel("to", true)]);
+      return formatText("Вы уверены, что хотите переместить всех участников из {0} в {1}?", [interaction.options.getChannel("from", true), interaction.options.getChannel("to", true)]);
     }
     return null;
   }
@@ -218,9 +153,9 @@ function confirmationText(interaction) {
       // rank_change opens a confirmation modal, warn_removal asks a domain-specific
       // yes/no question instead — both replace the generic confirm step here.
       if (ticket?.requestType === "rank_change" || ticket?.requestType === "warn_removal") return null;
-      return T("Вы уверены, что хотите закрыть это обращение?");
+      return "Вы уверены, что хотите закрыть это обращение?";
     }
-    if (id === "game_afk:return") return T("Вы уверены, что хотите вернуться из AFK?");
+    if (id === "game_afk:return") return "Вы уверены, что хотите вернуться из AFK?";
     return null;
   }
   return null;
@@ -239,7 +174,7 @@ function confirmedInteraction(original, button) {
       if (property === "reply") return (payload) => button.update(normalize(payload));
       if (property === "deferReply" || property === "deferUpdate") {
         return () => button.update({
-          content: loadingMessage(T("Пожалуйста, подождите, действие выполняется...")),
+          content: "Пожалуйста, подождите, действие выполняется...",
           components: []
         });
       }
@@ -286,7 +221,6 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildModeration,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildVoiceStates
     ],
@@ -297,7 +231,7 @@ const client = new Client({
   allowedMentions: { parse: ["users"], repliedUser: false }
 });
 
-// "Повторная заявка после отказа" (dashboard: Recruiting settings): in
+// "Повторная заявка после отказа": in
 // minutes when the dashboard set it so (any unit: minutes to months), else
 // the older whole-days setting.
 function applicationRetryMinutes(guildId) {
@@ -314,11 +248,11 @@ function applicationRetryCooldownMs(guildId) {
 // DM state it, in the largest unit it divides evenly into.
 function applicationRetryInText(guildId) {
   const minutes = applicationRetryMinutes(guildId);
-  if (minutes <= 0) return T("сразу");
-  if (minutes % (30 * 24 * 60) === 0) return T("через {0} мес.", [minutes / (30 * 24 * 60)]);
-  if (minutes % (24 * 60) === 0) return T("через {0} дн.", [minutes / (24 * 60)]);
-  if (minutes % 60 === 0) return T("через {0} ч.", [minutes / 60]);
-  return T("через {0} мин.", [minutes]);
+  if (minutes <= 0) return "сразу";
+  if (minutes % (30 * 24 * 60) === 0) return formatText("через {0} мес.", [minutes / (30 * 24 * 60)]);
+  if (minutes % (24 * 60) === 0) return formatText("через {0} дн.", [minutes / (24 * 60)]);
+  if (minutes % 60 === 0) return formatText("через {0} ч.", [minutes / 60]);
+  return formatText("через {0} мин.", [minutes]);
 }
 const GAME_AFK_SWEEP_INTERVAL_MS = 30 * 1000;
 // Only there to pick up rows edited directly in the database - every change
@@ -333,19 +267,11 @@ const GUILD_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
 // members who never come back.
 const DEPARTED_MEMBER_SNAPSHOT_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const DEPARTED_MEMBER_SNAPSHOT_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const ROLE_MUTE_SWEEP_INTERVAL_MS = 30 * 1000;
 // "guildId:userId" -> until when the bot itself is changing that member's
 // rank roles - the member-update handler skips logging those as manual.
 const botRankChanges = new Map();
 const BOT_RANK_CHANGE_WINDOW_MS = 15_000;
 
-// The server's administration: the owner, members with the Administrator
-// permission, holders of "Роли администраторов" or "Доверенные роли
-// Администраторов" (dashboard: Security). Role position alone grants no
-// access. Every moderation command, admin-panel
-// action and application/request review goes through this one check.
-// Until the owner finishes the first setup every module is off: the bot
-// only answers /settings.
 function isModuleEnabled(guildId, module) {
   return moduleStatesOf(guildId)[module] !== false;
 }
@@ -359,16 +285,10 @@ function isAdministration(member) {
   if (member.id === member.guild.ownerId) return true;
   if (member.permissions?.has(PermissionFlagsBits.Administrator)) return true;
   const { leadershipRoleIds } = getGuildConfig(member.guild.id);
-  const { moderatorRoleIds, trustedAdminRoleIds } = getSecuritySettings(member.guild.id);
-  const roles = [...new Set([...leadershipRoleIds, ...moderatorRoleIds, ...trustedAdminRoleIds])]
-    .map((roleId) => member.guild.roles.cache.get(roleId))
-    .filter(Boolean);
-  if (!roles.length) return false;
-  if (roles.some((role) => member.roles.cache.has(role.id))) return true;
-  return false;
+  return leadershipRoleIds.some((roleId) => member.roles.cache.has(roleId));
 }
 
-// The "Роль рекрута" (dashboard: Recruiting settings) reviews applications
+// The "Роль рекрута" reviews applications
 // to join and nothing else; the administration can review them as well.
 function isApplicationReviewer(member) {
   if (memberCan(member, "applications.review")) return true;
@@ -407,20 +327,20 @@ function applicationButtons(application) {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(`application:accept:${application.uid}`)
-        .setLabel(T("Принять"))
-        .setEmoji(applicationEmoji("confirm"))
+        .setLabel("Принять")
+
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(isClosed),
       new ButtonBuilder()
         .setCustomId(`application:reject:${application.uid}`)
-        .setLabel(T("Отклонить"))
-        .setEmoji(applicationEmoji("cancel"))
+        .setLabel("Отклонить")
+
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(isClosed),
       new ButtonBuilder()
         .setCustomId(`application:call:${application.uid}`)
-        .setLabel(T("Вызвать на обзвон"))
-        .setEmoji(applicationEmoji("notifications_on"))
+        .setLabel("Вызвать на обзвон")
+
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(isClosed)
     )
@@ -433,8 +353,8 @@ function supportTicketButtons(ticket) {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(`support:close:${ticket.uid}`)
-        .setLabel(T("Закрыть"))
-        .setEmoji(applicationEmoji("lock"))
+        .setLabel("Закрыть")
+
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(isClosed)
     )
@@ -455,13 +375,13 @@ function getLatestApplicationForUser(guildId, userId, applications = getApplicat
 
 function applicationStatusLabel(status) {
   const labels = {
-    new: T("Новая заявка"),
-    in_review: T("На рассмотрении"),
-    accepted: T("Принята"),
-    rejected: T("Отклонена"),
-    closed: T("Закрыто")
+    new: "Новая заявка",
+    in_review: "На рассмотрении",
+    accepted: "Принята",
+    rejected: "Отклонена",
+    closed: "Закрыто"
   };
-  return labels[status] ?? T("Неизвестно");
+  return labels[status] ?? "Неизвестно";
 }
 
 function discordTimestampFromMs(timestampMs, style = "R") {
@@ -505,16 +425,16 @@ function profileButtons(guildId, ownerId, targetId) {
   const notificationsEnabled = getUserRecord(targetId).dmNotifications;
   const buttons = [];
   if (isModuleEnabled(guildId, "warnings")) buttons.push(
-    new ButtonBuilder().setCustomId(`profile:warn:${ownerId}:${targetId}:0`).setLabel(T("История варнов")).setEmoji(applicationEmoji("warnings")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`profile:warn:${ownerId}:${targetId}:0`).setLabel("История варнов").setStyle(ButtonStyle.Secondary)
   );
   if (isModuleEnabled(guildId, "ranks")) buttons.push(
-    new ButtonBuilder().setCustomId(`profile:rank:${ownerId}:${targetId}:0`).setLabel(T("История рангов")).setEmoji(applicationEmoji("rank_history")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`profile:rank:${ownerId}:${targetId}:0`).setLabel("История рангов").setStyle(ButtonStyle.Secondary)
   );
   if (ownerId === targetId) buttons.push(
     new ButtonBuilder()
       .setCustomId(`profile:notify:${ownerId}:${targetId}:0`)
-      .setLabel(notificationsEnabled ? T("Уведомления: вкл.") : T("Уведомления: выкл."))
-      .setEmoji(applicationEmoji(notificationsEnabled ? "notifications_on" : "notifications_off"))
+      .setLabel(notificationsEnabled ? "Уведомления: вкл." : "Уведомления: выкл.")
+
       .setStyle(notificationsEnabled ? ButtonStyle.Success : ButtonStyle.Danger)
   );
   return new ActionRowBuilder().addComponents(buttons);
@@ -527,33 +447,33 @@ function profileHistoryEntries(guildId, targetId, type) {
   return source.map((entry) => ({
     createdAt: entry.createdAt,
     text: type === "warn"
-      ? T("{0} варн\nАдминистратор: {1}\nПричина: {2}{3}", [entry.action === "add" ? T("Выдан") : T("Снят"), entry.adminId === "system" ? T("Система") : `<@${entry.adminId}>`, entry.reason ?? T("Не указана"), entry.warnReason ? T("\nВарн: {0}", [entry.warnReason]) : ""])
-      : T("Ранг: **{0} → {1}**\nАдминистратор: {2}\nПричина: {3}", [entry.oldRank ?? T("нет"), entry.newRank, entry.adminId === "system" ? T("Система") : `<@${entry.adminId}>`, entry.reason ?? T("Не указана")])
+      ? formatText("{0} варн\nАдминистратор: {1}\nПричина: {2}{3}", [entry.action === "add" ? "Выдан" : "Снят", entry.adminId === "system" ? "Система" : `<@${entry.adminId}>`, entry.reason ?? "Не указана", entry.warnReason ? formatText("\nВарн: {0}", [entry.warnReason]) : ""])
+      : formatText("Ранг: **{0} → {1}**\nАдминистратор: {2}\nПричина: {3}", [entry.oldRank ?? "нет", entry.newRank, entry.adminId === "system" ? "Система" : `<@${entry.adminId}>`, entry.reason ?? "Не указана"])
   }));
 }
 
 function buildProfileHistory(guildId, type, targetId, ownerId, requestedPage) {
-  const titles = { warn: T("История варнов"), rank: T("История рангов") };
+  const titles = { warn: "История варнов", rank: "История рангов" };
   const entries = profileHistoryEntries(guildId, targetId, type).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const pages = Math.max(1, Math.ceil(entries.length / 10));
   const page = Math.min(Math.max(requestedPage, 0), pages - 1);
   const lines = entries.slice(page * 10, page * 10 + 10).map((entry, index) => {
     const timestamp = Date.parse(entry.createdAt);
-    const date = Number.isFinite(timestamp) ? `<t:${Math.floor(timestamp / 1000)}:F>` : T("Дата неизвестна");
+    const date = Number.isFinite(timestamp) ? `<t:${Math.floor(timestamp / 1000)}:F>` : "Дата неизвестна";
     return `**${page * 10 + index + 1}. ${date}**\n${entry.text}`;
   });
   const embed = new EmbedBuilder()
     .setColor(systemColor(guildId))
     .setTitle(titles[type])
-    .setDescription(lines.join("\n\n") || T("История пока пуста."))
-    .setFooter({ text: T("Страница {0}/{1} • Записей: {2}", [page + 1, pages, entries.length]) });
+    .setDescription(lines.join("\n\n") || "История пока пуста.")
+    .setFooter({ text: formatText("Страница {0}/{1} • Записей: {2}", [page + 1, pages, entries.length]) });
   const components = [];
   if (pages > 1) components.push(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`profile:${type}:${ownerId}:${targetId}:${page - 1}`).setLabel(T("Назад")).setEmoji(applicationEmoji("back")).setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
-    new ButtonBuilder().setCustomId(`profile:${type}:${ownerId}:${targetId}:${page + 1}`).setLabel(T("Вперёд")).setEmoji(applicationEmoji("forward")).setStyle(ButtonStyle.Secondary).setDisabled(page === pages - 1)
+    new ButtonBuilder().setCustomId(`profile:${type}:${ownerId}:${targetId}:${page - 1}`).setLabel("Назад").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+    new ButtonBuilder().setCustomId(`profile:${type}:${ownerId}:${targetId}:${page + 1}`).setLabel("Вперёд").setStyle(ButtonStyle.Secondary).setDisabled(page === pages - 1)
   ));
   components.push(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`profile:home:${ownerId}:${targetId}:0`).setLabel(T("К профилю")).setEmoji(applicationEmoji("profile")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`profile:home:${ownerId}:${targetId}:0`).setLabel("К профилю").setStyle(ButtonStyle.Secondary)
   ));
   return embedToComponentPayload(embed, components);
 }
@@ -577,8 +497,8 @@ function nextRankFor(guildId, rank) {
 
 // Why a rank-change request can't promote this member, or null if it can.
 function rankChangeUnavailableReason(guildId, rank) {
-  if (rank === null) return T("Изменение ранга недоступно: участник не в семье.");
-  if (nextRankFor(guildId, rank) === null) return T("Изменение ранга недоступно: у участника уже высший ранг.");
+  if (rank === null) return "Изменение ранга недоступно: участник не в семье.";
+  if (nextRankFor(guildId, rank) === null) return "Изменение ранга недоступно: у участника уже высший ранг.";
   return null;
 }
 
@@ -593,15 +513,15 @@ function rankRoleIdsFor(guildId, rank) {
 // choice on the dashboard.
 async function assertCanManageRankRoles(member, roleIds, actorId) {
   const actor = actorId && await member.guild.members.fetch(actorId).catch(() => null);
-  if (!actor) throw new Error(T("Участник не найден на сервере"));
+  if (!actor) throw new Error("Участник не найден на сервере");
   if (actor.id === member.guild.ownerId) return;
   if (member.id !== actor.id && (member.id === member.guild.ownerId || actor.roles.highest.comparePositionTo(member.roles.highest) <= 0)) {
-    throw new Error(T("Нельзя изменять роли участника с ролью не ниже вашей."));
+    throw new Error("Нельзя изменять роли участника с ролью не ниже вашей.");
   }
   for (const id of roleIds) {
     const role = member.guild.roles.cache.get(id);
     if (!role || role.managed || role.id === member.guild.id) {
-      throw new Error(T("Эту роль нельзя выдать: ею управляет интеграция."));
+      throw new Error("Эту роль нельзя выдать: ею управляет интеграция.");
     }
   }
 }
@@ -623,12 +543,12 @@ async function syncMemberRankRole(member, rank, actorId) {
   const targetRoles = targetRoleIds
     .map((roleId) => member.guild.roles.cache.get(roleId))
     .filter(Boolean);
-  if (!targetRoles.length) throw new Error(T("Роль для {0} ранга не найдена на Discord-сервере.", [rank]));
+  if (!targetRoles.length) throw new Error(formatText("Роль для {0} ранга не найдена на Discord-сервере.", [rank]));
   const primaryTargetRole = member.guild.roles.cache.get(targetRoleIds[0]);
   const unmanageableRole = [...new Set([...currentRankRoles, ...targetRoles])]
     .find((role) => !role.editable);
   if (unmanageableRole) {
-    throw new Error(T("Бот не может управлять ролью «{0}»: роль бота расположена ниже неё.", [unmanageableRole.name]));
+    throw new Error(formatText("Бот не может управлять ролью «{0}»: роль бота расположена ниже неё.", [unmanageableRole.name]));
   }
   await assertCanManageRankRoles(member, [...new Set([...currentRankRoles, ...targetRoles])].map((role) => role.id), actorId);
   const rankChangeKey = `${member.guild.id}:${member.id}`;
@@ -656,33 +576,6 @@ function getRankFromMemberRoles(member) {
 
   if (!ranks.length) return null;
   return Math.max(...ranks);
-}
-
-async function listGuildMembers(guild) {
-  if (guild.members.cache.size >= guild.memberCount) {
-    return [...guild.members.cache.values()];
-  }
-  const members = [];
-  let after;
-  let hasMore = true;
-
-  while (hasMore) {
-    const batch = await guild.members.list({ limit: 1000, ...(after ? { after } : {}) });
-    members.push(...batch.values());
-    if (batch.size < 1000) {
-      hasMore = false;
-      continue;
-    }
-
-    const nextAfter = batch.lastKey();
-    if (!nextAfter || nextAfter === after) {
-      hasMore = false;
-      continue;
-    }
-    after = nextAfter;
-  }
-
-  return members;
 }
 
 // A new application or request goes to everyone allowed at once, and whoever
@@ -715,7 +608,7 @@ function systemColor(guildId) {
 }
 
 function rankDisplayName(guildId, rank) {
-  if (!rank) return T("Не в семье");
+  if (!rank) return "Не в семье";
   return rankDefinitionsFor(guildId)[String(rank)]?.label ?? String(rank);
 }
 
@@ -812,300 +705,134 @@ async function syncWarnRoles(member, warnCount) {
   if (roleId) await member.roles.add(roleId);
 }
 
-// What happens on a member's 3rd active warn - configurable per guild
-// (dashboard: Security page, "Роли варнов" block). Defaults to stripping
-// every role.
-// actorId: whoever issued the 3rd warn - the ban then counts as theirs
-// (so a warn the owner was allowed to give can also escalate).
-async function applyThirdWarnPunishment(member, auditReason, actorId) {
+async function applyThirdWarnPunishment(member, auditReason) {
   const { warnPunishmentMode, warnPunishmentRoleId } = getGuildConfig(member.guild.id);
   if (warnPunishmentMode === "kick") {
     await member.kick(auditReason);
-  } else if (warnPunishmentMode === "ban") {
-    await applyBan(member, auditReason, actorId);
   } else if (warnPunishmentMode === "assignRole") {
     // Just adds the role - this mode was specced as "assign a role without
     // touching the member's other roles/access" (unlike stripRoles, which
     // deliberately wipes everything), so .set([...]) here would be wrong.
     // With no role chosen it does nothing rather than strip every role.
     if (warnPunishmentRoleId) await member.roles.add(warnPunishmentRoleId, auditReason);
-  } else {
+  } else if (warnPunishmentMode === "stripRoles") {
     await member.roles.set([], auditReason);
   }
 }
 
-// Shared warn-issuance core, used by both the admin panel's warn action and
-// automod's "warn" punishment. Caller must already have called
-// syncWarningsFromMemberRoles(member) so warnings[member.id] reflects their
-// current role-based count. Throws if a warn can't be issued (already at
-// 3, or Discord won't let the bot manage them at 2).
-// Whether a member holds one of the guild's "Неприкосновенные роли" -
-// immune to warns, mutes and auto-moderation kicks/bans from anyone but
-// the server owner.
-// Part of the "Безопасность" module, like automod and the command cooldown.
-function isProtectedMember(member) {
-  if (!isModuleEnabled(member.guild.id, "security")) return false;
-  const { protectedRoleIds } = getGuildConfig(member.guild.id);
-  return protectedRoleIds?.some((roleId) => member.roles.cache.has(roleId)) ?? false;
-}
-
-// Who may punish whom. actorId is the member handing out the punishment,
-// or "system"/undefined for the bot itself (automod, 3rd-warn escalation).
-// - The server owner may punish anyone, protected roles included.
-// - Nobody else may punish a protected member.
-// - A moderator punishing another moderator needs "Разрешить модераторам с
-//   более высокой ролью наказывать модераторов ниже" on, and a higher top
-//   role than the target.
-async function assertCanPunish(target, actorId, protectedMessage) {
-  const guild = target.guild;
-  if (actorId && actorId === guild.ownerId) return;
-  if (isProtectedMember(target)) throw new Error(protectedMessage);
-  if (!actorId || actorId === "system" || !isAdministration(target)) return;
-  if (!getSecuritySettings(guild.id).allowHigherModsToModerateLower) {
-    throw new Error(T("Модераторов может наказывать только владелец сервера."));
-  }
-  const actor = await guild.members.fetch(actorId).catch(() => null);
-  if (!actor || actor.roles.highest.comparePositionTo(target.roles.highest) <= 0) {
-    throw new Error(T("Можно наказывать только модераторов с ролью ниже вашей."));
-  }
-}
-
 async function issueWarn(member, { reason, issuedBy, removalCondition = null }) {
-  await assertCanPunish(member, issuedBy, T("Этот участник защищён от предупреждений."));
+  if (issuedBy !== member.guild.ownerId) {
+    const { protectedRoleIds } = getGuildConfig(member.guild.id);
+    if (protectedRoleIds.some((roleId) => member.roles.cache.has(roleId))) {
+      throw new Error("Этот участник защищён от предупреждений.");
+    }
+    if (isAdministration(member)) {
+      throw new Error("Модераторов может наказывать только владелец сервера.");
+    }
+  }
   if (moduleStatesOf(member.guild.id).warnings === false) {
-    throw new Error(T("Модуль предупреждений отключён на этом сервере"));
+    throw new Error("Модуль предупреждений отключён на этом сервере");
   }
   const warnings = getWarnings(member.guild.id);
   warnings[member.id] ??= { active: [], history: [] };
   const current = warnings[member.id].active.length;
   if (current >= 3 || (current === 2 && !member.manageable)) {
-    throw new Error(T("Варн выдать нельзя"));
+    throw new Error("Варн выдать нельзя");
   }
   const issuedAt = new Date().toISOString();
   const warning = { reason, issuedBy, issuedAt, guildId: member.guild.id };
   warnings[member.id].active.push(warning);
   await saveWarnings(member.guild.id, warnings, [member.id]);
-  await addUserAudit(member.id, "warn", { action: "add", adminId: issuedBy === "system" ? null : issuedBy, reason, createdAt: issuedAt, guildId: member.guild.id });
+  await addUserAudit(member.id, "warn", { action: "add", adminId: issuedBy, reason, createdAt: issuedAt, guildId: member.guild.id });
   const count = warnings[member.id].active.length;
   if (count < 3) await syncWarnRoles(member, count);
-  // A warn from auto-moderation has no administrator to name.
   await dmUser(member, {
-    embeds: [new EmbedBuilder().setColor(systemColor(member.guild.id)).setTitle(T("Получен варн")).setDescription(
-      issuedBy === "system"
-        ? msg(member.guild.id, "warn.automod.dm", { reason, count })
-        : msg(member.guild.id, "warn.issued.dm", { reason, count, issuedByLabel: `<@${issuedBy}>` })
+    embeds: [new EmbedBuilder().setColor(systemColor(member.guild.id)).setTitle("Получен варн").setDescription(
+      msg("warn.issued.dm", { reason, count, issuedByLabel: `<@${issuedBy}>` })
     )]
   });
-  // The notice in the member's cabinet goes out before a 3rd-warn kick/ban.
+  // The notice in the member's cabinet goes out before a third-warning action.
   await features.onWarnIssued(member, warning, { removalCondition, count });
   if (count >= 3) {
-    await applyThirdWarnPunishment(member, `3/3 варнов. Причина: ${reason}`, issuedBy);
+    await applyThirdWarnPunishment(member, `3/3 варнов. Причина: ${reason}`);
   }
   return count;
 }
 
-// Entry point for the dashboard's "issue a warning" action - same
-// issueWarn() core the admin panel's warn button uses, just reached over
-// HTTP instead of a Discord interaction. Throws (caught by the API layer)
-// if the target isn't a current member or issueWarn itself rejects it.
-async function issueWarnViaApi(guild, { discordUserId, reason, issuedBy, removalCondition = null }) {
-  const member = await guild.members.fetch(discordUserId).catch(() => null);
-  if (!member) throw new Error(T("Участник не найден на сервере"));
-  await syncWarningsFromMemberRoles(member);
-  const count = await issueWarn(member, { reason, issuedBy, removalCondition });
-  await sendLog(guild, new EmbedBuilder()
-    .setColor(0xeb5757)
-    .setTitle(T("Варн выдан через сайт"))
-    .setDescription(msg(guild.id, "warn.viaApi.adminlog", {
-      memberMention: `<@${member.id}>`,
-      count,
-      reason,
-      adminMention: `<@${issuedBy}>`
-    })));
-  return count;
-}
-
-// The dashboard's warnings pop-up: a member's active warnings (oldest
-// first, so an index names the same warning the pop-up shows) and their
-// full warn history.
-async function listWarningsViaApi(guild, { discordUserId }) {
-  const member = await guild.members.fetch(discordUserId).catch(() => null);
-  if (member) await syncWarningsFromMemberRoles(member);
-  const entry = getWarnings(guild.id)[discordUserId] ?? { active: [], history: [] };
-  return {
-    discordUserId,
-    max: 3,
-    active: (entry.active ?? []).map((warning, index) => ({
-      index,
-      reason: warning.reason ?? null,
-      issuedBy: warning.issuedBy ?? "system",
-      issuedAt: warning.issuedAt ?? null,
-      synced: warning.synced === true
-    })),
-    history: (entry.history ?? []).map((item) => ({
-      action: item.action,
-      adminId: item.adminId ?? "system",
-      reason: item.reason ?? null,
-      warnReason: item.warnReason ?? null,
-      createdAt: item.createdAt ?? null
-    })).reverse()
-  };
-}
-
-// The dashboard's "Снять" on a warning - the same removal the Discord admin
-// panel's "Снять варн" does (history entry, warn roles re-synced, a log), for
-// one chosen active warning or, without an index, the latest.
-async function removeWarnViaApi(guild, { discordUserId, issuedBy, reason, index = null, issuedAt = null }) {
+async function removeWarnFromCabinet(guild, { discordUserId, issuedBy, reason, index = null, issuedAt = null }) {
   if (moduleStatesOf(guild.id).warnings === false) {
-    throw new Error(T("Модуль предупреждений отключён на этом сервере"));
+    throw new Error("Модуль предупреждений отключён на этом сервере");
   }
   const member = await guild.members.fetch(discordUserId).catch(() => null);
-  if (!member) throw new Error(T("Участник не найден на сервере"));
+  if (!member) throw new Error("Участник не найден на сервере");
   await syncWarningsFromMemberRoles(member);
   const warnings = getWarnings(guild.id);
   warnings[member.id] ??= { active: [], history: [] };
   const active = warnings[member.id].active;
-  if (!active.length) throw new Error(T("У участника нет активных предупреждений."));
+  if (!active.length) throw new Error("У участника нет активных предупреждений.");
   const position = issuedAt ? active.findIndex((warning) => warning.issuedAt === issuedAt) : index == null ? active.length - 1 : index;
   if (!Number.isInteger(position) || position < 0 || position >= active.length) {
-    throw new Error(T("Предупреждение не найдено - список изменился, обновите страницу."));
+    throw new Error("Предупреждение не найдено - список изменился, обновите страницу.");
   }
   const count = active.length - 1;
   // The warn role first: while the member still holds it, the next sync
   // from roles would bring the warning straight back - so if Discord won't
-  // let the bot change it, nothing is removed and the site is told why.
+  // let the bot change it, keep the warning and report the error.
   try {
     await syncWarnRoles(member, count);
   } catch (error) {
     console.error(`[${guild.id}] Warn role sync on removal failed:`, error);
-    throw new Error(T("Не удалось снять роль варна: роль бота должна быть выше ролей варнов, и у него должно быть право «Управлять ролями»."));
+    throw new Error("Не удалось снять роль варна: роль бота должна быть выше ролей варнов, и у него должно быть право «Управлять ролями».");
   }
   const [removed] = active.splice(position, 1);
   await saveWarnings(guild.id, warnings, [member.id]);
   await addUserAudit(member.id, "warn", { action: "remove", adminId: issuedBy, reason, warnReason: removed.reason, guildId: guild.id });
-  // The notice cleanup and the log line don't hold the answer back: done
-  // after it, so a slow channel can't make the site time out on a removal
-  // that already happened.
+  // Log and update the cabinet after the warning is removed.
   void (async () => {
     await features.onWarnRemoved(guild, member.id);
     await sendLog(guild, new EmbedBuilder()
       .setColor(0x27ae60)
-      .setTitle(issuedAt ? T("Варн снят") : T("Варн снят через сайт"))
-      .setDescription(T("<@{0}> снял варн у <@{1}>, осталось **{2}/3**.", [issuedBy, member.id, count]))
+      .setTitle("Варн снят")
+      .setDescription(formatText("<@{0}> снял варн у <@{1}>, осталось **{2}/3**.", [issuedBy, member.id, count]))
       .addFields(
-        { name: T("Причина снятия"), value: String(reason).slice(0, 1024) },
-        { name: T("Причина варна"), value: String(removed.reason ?? "—").slice(0, 1024) }
+        { name: "Причина снятия", value: String(reason).slice(0, 1024) },
+        { name: "Причина варна", value: String(removed.reason ?? "—").slice(0, 1024) }
       ));
   })().catch((error) => console.error(`[${guild.id}] Warn removal log failed:`, error));
   return count;
 }
 
-// Entry point for the dashboard's rank drag-and-drop - same
-// syncMemberRankRole core the admin panel's rank
-// buttons use, just set to an arbitrary target rank instead of only
-// stepping one tier up or down.
-async function setMemberRankViaApi(guild, { memberId, rank, reason, issuedBy }) {
-  const member = await guild.members.fetch(memberId).catch(() => null);
-  if (!member) throw new Error(T("Участник не найден на сервере"));
-  if (!rankOrderFor(guild.id).includes(rank)) throw new Error(T("Такого ранга нет в лестнице рангов"));
-  const oldRank = getRankFromMemberRoles(member);
-  if (oldRank === rank) return { oldRank, newRank: rank };
-  await syncMemberRankRole(member, rank, issuedBy);
-  await addUserAudit(member.id, "rank", { oldRank, newRank: rank, adminId: issuedBy, reason, guildId: guild.id });
-  await dmUser(member, {
-    embeds: [new EmbedBuilder().setColor(systemColor(guild.id)).setTitle(T("Ваш ранг изменён"))
-      .setDescription(`**${rankDisplayName(guild.id, oldRank)} → ${rankDisplayName(guild.id, rank)}**`)
-      .addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${issuedBy}>` })]
-  }).catch(() => null);
-  await sendLog(guild, new EmbedBuilder()
-    .setColor(0xf2c94c)
-    .setTitle(T("Ранг изменён через сайт"))
-    .setDescription(`<@${member.id}> — **${rankDisplayName(guild.id, oldRank)} → ${rankDisplayName(guild.id, rank)}**`)
-    .addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${issuedBy}>` }));
-  return { oldRank, newRank: rank };
-}
-
-// Strips every configured rank role the member holds - "no rank" isn't
-// itself a rank with a role to assign, so this can't reuse
-// syncMemberRankRole(member, rank), which requires a truthy target rank.
-async function removeMemberRankViaApi(guild, { memberId, reason, issuedBy }) {
-  const member = await guild.members.fetch(memberId).catch(() => null);
-  if (!member) throw new Error(T("Участник не найден на сервере"));
-  const oldRank = getRankFromMemberRoles(member);
-  if (oldRank == null) return { oldRank: null };
-  const definitions = rankDefinitionsFor(guild.id);
-  const configuredRoles = Object.values(definitions)
-    .flatMap((def) => def.roleIds ?? [])
-    .map((roleId) => guild.roles.cache.get(roleId))
-    .filter(Boolean);
-  const currentRankRoles = configuredRoles.filter((role) => member.roles.cache.has(role.id));
-  const unmanageableRole = currentRankRoles.find((role) => !role.editable);
-  if (unmanageableRole) throw new Error(T("Бот не может управлять ролью «{0}»: роль бота расположена ниже неё.", [unmanageableRole.name]));
-  await assertCanManageRankRoles(member, currentRankRoles.map((role) => role.id), issuedBy);
-  for (const role of currentRankRoles) {
-    await member.roles.remove(role.id);
-  }
-  await addUserAudit(member.id, "rank", { oldRank, newRank: null, adminId: issuedBy, reason, guildId: guild.id });
-  await dmUser(member, {
-    embeds: [new EmbedBuilder().setColor(systemColor(guild.id)).setTitle(T("Ваш ранг снят"))
-      .addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${issuedBy}>` })]
-  }).catch(() => null);
-  await sendLog(guild, new EmbedBuilder()
-    .setColor(0xf2c94c)
-    .setTitle(T("Ранг снят через сайт"))
-    .setDescription(T("<@{0}> — было **{1}**", [member.id, rankDisplayName(guild.id, oldRank)]))
-    .addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${issuedBy}>` }));
-  return { oldRank, newRank: null };
-}
-
-// Ban resolution for the 3rd-warn
-// escalation: a real Discord ban by default, or - if the guild configured
-// a ban role instead - just assigning that role without removing the
-// member from the server.
-async function applyBan(member, reason, actorId) {
-  await assertCanPunish(member, actorId, T("Этот участник защищён от бана."));
-  const { banMode, banRoleId, banDeleteMessages } = getSecuritySettings(member.guild.id);
-  if (banMode === "role") {
-    if (!banRoleId || !member.guild.roles.cache.has(banRoleId)) {
-      throw new Error(T("Роль бана не настроена или больше не существует на сервере."));
-    }
-    await member.roles.add(banRoleId, reason);
-  } else {
-    await member.ban({ reason, ...(banDeleteMessages ? { deleteMessageSeconds: 24 * 60 * 60 } : {}) });
-  }
-}
-
 function applicationTitle(application) {
-  return T("Заявка на вступление | {0}", [application.uid ?? T("без UID")]);
+  return formatText("Заявка на вступление | {0}", [application.uid ?? "без UID"]);
 }
 
 function supportTicketTitle(ticket) {
-  return `${supportTypeTitle()} | ${ticket.uid ?? T("без UID")}`;
+  return `${supportTypeTitle()} | ${ticket.uid ?? "без UID"}`;
 }
 
 function buildApplicationMessagePayload(application, user = null) {
   const closed = ["accepted", "rejected", "closed"].includes(application.status);
-  const value = (input) => String(input || T("Не указано")).slice(0, 500);
+  const value = (input) => String(input || "Не указано").slice(0, 500);
   const answersText = application.customAnswers?.length
     ? application.customAnswers.map((answer) => `**${answer.label}:** ${value(answer.value)}`).join("\n")
-    : T("**OOC возраст:** {0}\n", [value(application.oocAge)]) +
-      T("**Почему хочет вступить:** {0}\n", [value(application.reason)]) +
-      T("**Ссылка на скриншот со списком персонажей:** {0}", [value(application.charactersLink)]);
+    : formatText("**OOC возраст:** {0}\n", [value(application.oocAge)]) +
+      formatText("**Почему хочет вступить:** {0}\n", [value(application.reason)]) +
+      formatText("**Ссылка на скриншот со списком персонажей:** {0}", [value(application.charactersLink)]);
   // A general application (no department picked, requestType "general")
   // gets departmentName defaulted to the literal "семью" - not a real
   // department, so it shouldn't get its own line at all. Only a genuine
   // department pick shows one, labeled "Отдел" rather than "Состав".
   const departmentLine =
     application.requestType !== "general" && application.departmentName
-      ? T("\nОтдел: **{0}**", [application.departmentName])
+      ? formatText("\nОтдел: **{0}**", [application.departmentName])
       : "";
-  const serverLine = application.rpServerLabel ? T("\nСервер: **{0}**", [application.rpServerLabel]) : "";
+  const serverLine = application.rpServerLabel ? formatText("\nСервер: **{0}**", [application.rpServerLabel]) : "";
   const container = new ContainerBuilder()
     .setAccentColor(systemColor(application.guildId))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
         `## ${applicationTitle(application)}\n` +
-        T("Статус: **{0}**", [applicationStatusLabel(application.status)]) +
+        formatText("Статус: **{0}**", [applicationStatusLabel(application.status)]) +
         departmentLine +
         serverLine
       )
@@ -1115,9 +842,9 @@ function buildApplicationMessagePayload(application, user = null) {
     )
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        T("**Кандидат:** {0}<@{1}>\n", [user ? `${user.tag} · ` : "", application.userId]) +
+        formatText("**Кандидат:** {0}<@{1}>\n", [user ? `${user.tag} · ` : "", application.userId]) +
         `**Discord ID:** ${application.userId}\n` +
-        T("**IC имя / уровень / Static ID:** {0}\n", [value(application.characterInfo)]) +
+        formatText("**IC имя / уровень / Static ID:** {0}\n", [value(application.characterInfo)]) +
         answersText
       )
     )
@@ -1157,43 +884,35 @@ function embedToComponentPayload(embed, actionRows = []) {
   };
 }
 
-// Shared between the panel itself (always visible there) and the "О
-// системе" button's ephemeral reply (a quick-reference popup for anyone
-// who dismissed the panel text already). The server line comes from the
-// dashboard's own Settings page (project/server pick) - "—" if the owner
-// hasn't set one yet.
-// Age/review-time lines fall back to these defaults until the family
-// configures its own criteria on the dashboard (Settings > "Критерии для
-// вступления") - purely informational, the bot never validates against them.
 function applicationInfoText(guildId) {
   const config = getGuildConfig(guildId);
 
   const ageLine = config.joinCriteriaAgeMin || config.joinCriteriaAgeMax
     ? config.joinCriteriaAgeMin && config.joinCriteriaAgeMax
-      ? T("• Возраст — **от {0} до {1} лет**.\n", [config.joinCriteriaAgeMin, config.joinCriteriaAgeMax])
+      ? formatText("• Возраст — **от {0} до {1} лет**.\n", [config.joinCriteriaAgeMin, config.joinCriteriaAgeMax])
       : config.joinCriteriaAgeMin
-        ? T("• Возраст — **от {0} лет**.\n", [config.joinCriteriaAgeMin])
-        : T("• Возраст — **до {0} лет**.\n", [config.joinCriteriaAgeMax])
-    : T("• Возраст — **от 16 лет**, возможны исключения.\n");
+        ? formatText("• Возраст — **от {0} лет**.\n", [config.joinCriteriaAgeMin])
+        : formatText("• Возраст — **до {0} лет**.\n", [config.joinCriteriaAgeMax])
+    : "• Возраст — **от 16 лет**, возможны исключения.\n";
 
   const reviewTimeLine = config.joinCriteriaReviewTime
-    ? T("• Рассмотрение анкеты занимает **{0}**.\n", [config.joinCriteriaReviewTime])
-    : T("• В среднем анкета рассматривается в течение **24 часов**.\n");
+    ? formatText("• Рассмотрение анкеты занимает **{0}**.\n", [config.joinCriteriaReviewTime])
+    : "• В среднем анкета рассматривается в течение **24 часов**.\n";
 
   const notesLine = config.joinCriteriaNotes ? `• ${config.joinCriteriaNotes}\n` : "";
 
   return (
-    T("### Что важно знать перед подачей\n") +
+    "### Что важно знать перед подачей\n" +
     ageLine +
     reviewTimeLine +
     notesLine +
-    T("• Если нужный состав недоступен — набор в него временно закрыт.\n\n") +
-    T("### После подачи заявки\n") +
-    T("• Заявка будет направлена администрации на рассмотрение.\n") +
-    T("• Следите за личными сообщениями и не закрывайте ЛС от сервера.\n") +
-    T("• Отвечайте в анкете развёрнуто — это ускорит рассмотрение.\n\n") +
-    T("### Повторная подача\n") +
-    T("После отклонения новую заявку можно подать **{0}**.", [applicationRetryInText(guildId)])
+    "• Если нужный состав недоступен — набор в него временно закрыт.\n\n" +
+    "### После подачи заявки\n" +
+    "• Заявка будет направлена администрации на рассмотрение.\n" +
+    "• Следите за личными сообщениями и не закрывайте ЛС от сервера.\n" +
+    "• Отвечайте в анкете развёрнуто — это ускорит рассмотрение.\n\n" +
+    "### Повторная подача\n" +
+    formatText("После отклонения новую заявку можно подать **{0}**.", [applicationRetryInText(guildId)])
   );
 }
 
@@ -1222,7 +941,7 @@ async function buildApplicationPanel(guildId) {
   const openDepartments = departments.filter((d) => d.recruitmentOpen);
 
   const status = (open) =>
-    T("{0} | Набор {1}", [applicationEmojiMention(open ? "unlock" : "lock"), open ? T("открыт") : T("закрыт")]);
+    formatText("Набор {0}", [open ? "открыт" : "закрыт"]);
 
   let recruitmentStatus;
   let actionComponent = null;
@@ -1230,47 +949,46 @@ async function buildApplicationPanel(guildId) {
   // Applications to join aren't part of the "Обращения" module: recruiting
   // is opened and closed on its own (recruitmentOpen, departments).
   if (!useDepartments && !isFamilyRecruitmentOpen(guildId)) {
-    recruitmentStatus = T("### Статус набора\n{0} | Набор в семью закрыт", [applicationEmojiMention("lock")]);
+    recruitmentStatus = "### Статус набора\nНабор в семью закрыт";
   } else if (useDepartments) {
     recruitmentStatus = openDepartments.length === 0
-      ? T("### Статус набора\n{0} | Набор закрыт во все составы", [applicationEmojiMention("lock")])
-      : T("### Статус набора\n{0}", [departments.map((d) => `**${d.name}:** ${status(d.recruitmentOpen)}`).join("\n")]);
+      ? "### Статус набора\nНабор закрыт во все составы"
+      : formatText("### Статус набора\n{0}", [departments.map((d) => `**${d.name}:** ${status(d.recruitmentOpen)}`).join("\n")]);
     if (openDepartments.length > 0) {
       const select = new StringSelectMenuBuilder()
         .setCustomId("application:start")
-        .setPlaceholder(T("Подать заявку"));
-          openDepartments.slice(0, 25).forEach((department, i) => {
+        .setPlaceholder("Подать заявку");
+      openDepartments.slice(0, 25).forEach((department) => {
         select.addOptions({
-          label: T("Заявка в {0}", [department.name]).slice(0, 100),
-          emoji: applicationEmoji(`number_${i + 1}`),
+          label: formatText("Заявка в {0}", [department.name]).slice(0, 100),
           value: String(department.id)
         });
       });
       actionComponent = select;
     }
   } else {
-    recruitmentStatus = T("### Статус набора\n{0} | Приём заявок открыт", [applicationEmojiMention("unlock")]);
+    recruitmentStatus = "### Статус набора\nПриём заявок открыт";
     actionComponent = [
       new ButtonBuilder()
         .setCustomId("application:start:general")
-        .setLabel(T("Подать заявку в семью"))
-        .setEmoji(applicationEmoji("recruitment"))
+        .setLabel("Подать заявку в семью")
+
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId("application:info")
-        .setLabel(T("О системе"))
-        .setEmoji(applicationEmoji("notice"))
+        .setLabel("О системе")
+
         .setStyle(ButtonStyle.Secondary)
     ];
   }
 
-  const familyName = getGuildConfig(guildId).familyName || client.guilds.cache.get(guildId)?.name || T("семью");
+  const familyName = getGuildConfig(guildId).familyName || client.guilds.cache.get(guildId)?.name || "семью";
   const container = new ContainerBuilder()
     .setAccentColor(systemColor(guildId))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        T("## Оформление заявки в {0}\n", [familyName]) +
-        T("Выберите состав и заполните анкету для рассмотрения руководством.")
+        formatText("## Оформление заявки в {0}\n", [familyName]) +
+        "Выберите состав и заполните анкету для рассмотрения руководством."
       )
     )
     .addSeparatorComponents(
@@ -1305,7 +1023,7 @@ async function buildApplicationPanel(guildId) {
 }
 
 function supportTypeTitle() {
-  return T("Обращение");
+  return "Обращение";
 }
 
 // The guild's configured request types (dashboard: Settings > request
@@ -1315,8 +1033,8 @@ function findSupportType(guildId, type) {
 }
 
 function supportRequestTypeLabel(guildId, type) {
-  if (!type) return T("Не указано");
-  return findSupportType(guildId, type)?.label ?? T("Неизвестный тип");
+  if (!type) return "Не указано";
+  return findSupportType(guildId, type)?.label ?? "Неизвестный тип";
 }
 
 // The requests channel: a card with the request types in a menu right on
@@ -1336,25 +1054,24 @@ function buildSupportPanel(guildId) {
     .slice(0, 25);
   const select = new StringSelectMenuBuilder()
     .setCustomId("support:create")
-    .setPlaceholder(T("Выберите тип заявки"))
+    .setPlaceholder("Выберите тип заявки")
     .setMinValues(1)
     .setMaxValues(1)
     .setDisabled(!enabled || types.length === 0)
     .addOptions(
       types.length
-        ? types.map((type, index) => ({
+        ? types.map((type) => ({
           label: type.label.slice(0, 100),
           value: type.id,
-          ...(SUPPORT_TYPE_OPTION_EMOJIS[index] ? { emoji: SUPPORT_TYPE_OPTION_EMOJIS[index] } : {})
         }))
-        : [{ label: T("Нет доступных типов"), value: "none" }]
+        : [{ label: "Нет доступных типов", value: "none" }]
     );
   const container = new ContainerBuilder()
     .setAccentColor(systemColor(guildId))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `### ${applicationEmojiMention("create_ticket")} ${T("Обращения")}\n` +
-        T("Нужна помощь администрации, хотите повышение, отпуск или снять варн? Выберите тип заявки ниже и опишите ситуацию — бот откроет приватную ветку, где ответит администрация.")
+        `### ${"Обращения"}\n` +
+        "Нужна помощь администрации, хотите повышение, отпуск или снять варн? Выберите тип заявки ниже и опишите ситуацию — бот откроет приватную ветку, где ответит администрация."
       )
     )
     .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
@@ -1381,13 +1098,13 @@ function buildWarningsInfo(member) {
   const guildId = member.guild.id;
   const embed = new EmbedBuilder()
     .setColor(systemColor(guildId))
-    .setTitle(T("Варны"))
+    .setTitle("Варны")
     .setDescription(
-      T("Варн — это предупреждение за нарушение правил сервера. Его выдаёт администрация, а активные варны видны в вашем профиле.") +
+      "Варн — это предупреждение за нарушение правил сервера. Его выдаёт администрация, а активные варны видны в вашем профиле." +
       " " + thirdWarnPunishmentText(guildId) + "\n\n" +
-      T("У вас сейчас: **{0}/3**.", [activeWarnCount(member)])
+      formatText("У вас сейчас: **{0}/3**.", [activeWarnCount(member)])
     )
-  const conditions = warnRemovalConditionsField(guildId, T("Как снять варн"));
+  const conditions = warnRemovalConditionsField(guildId, "Как снять варн");
   if (conditions) embed.addFields(conditions);
   return { embeds: [embed], flags: MessageFlags.Ephemeral };
 }
@@ -1396,16 +1113,16 @@ function buildWarningsInfo(member) {
 // page's "punishment for the 3rd warn" choice.
 function thirdWarnPunishmentText(guildId) {
   switch (getGuildConfig(guildId).warnPunishmentMode) {
-    case "kick": return T("При третьем активном варне участник исключается с Discord-сервера.");
-    case "ban": return T("При третьем активном варне участник получает бан.");
+    case "kick": return "При третьем активном варне участник исключается с Discord-сервера.";
+    case "none": return "За третий активный варн дополнительное действие не выполняется.";
     case "assignRole": {
       // Without a role picked the bot falls back to stripping roles (see
       // applyThirdWarnPunishment), so the text does too.
       const roleId = getGuildConfig(guildId).warnPunishmentRoleId;
-      if (roleId) return T("При третьем активном варне участнику выдаётся роль <@&{0}>.", [roleId]);
+      if (roleId) return formatText("При третьем активном варне участнику выдаётся роль <@&{0}>.", [roleId]);
     }
     // falls through
-    default: return T("При третьем активном варне с участника снимаются все роли на Discord-сервере.");
+    default: return "При третьем активном варне с участника снимаются все роли на Discord-сервере.";
   }
 }
 
@@ -1415,15 +1132,15 @@ function thirdWarnPunishmentText(guildId) {
 // the current state and both buttons.
 async function buildRecruitmentPayload(guildId, selectedDepartmentId = null) {
   const departments = await getDepartmentsForGuild(guildId);
-  const status = (open) => (open ? T("открыт") : T("закрыт"));
+  const status = (open) => (open ? "открыт" : "закрыт");
   const buttons = (target) => new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`recruitment:set:${target}:1`).setLabel(T("Открыть набор")).setEmoji(applicationEmoji("unlock")).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`recruitment:set:${target}:0`).setLabel(T("Закрыть набор")).setEmoji(applicationEmoji("lock")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`recruitment:set:${target}:1`).setLabel("Открыть набор").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`recruitment:set:${target}:0`).setLabel("Закрыть набор").setStyle(ButtonStyle.Secondary)
   );
-  const embed = new EmbedBuilder().setColor(systemColor(guildId)).setTitle(T("Управление набором"));
+  const embed = new EmbedBuilder().setColor(systemColor(guildId)).setTitle("Управление набором");
   if (!departments.length) {
     return {
-      embeds: [embed.setDescription(T("Набор в семью сейчас **{0}**.", [status(isFamilyRecruitmentOpen(guildId))]))],
+      embeds: [embed.setDescription(formatText("Набор в семью сейчас **{0}**.", [status(isFamilyRecruitmentOpen(guildId))]))],
       components: [buttons("family")],
       flags: MessageFlags.Ephemeral
     };
@@ -1431,19 +1148,19 @@ async function buildRecruitmentPayload(guildId, selectedDepartmentId = null) {
   const selected = departments.find((department) => String(department.id) === String(selectedDepartmentId)) ?? null;
   const select = new StringSelectMenuBuilder()
     .setCustomId("recruitment:pick")
-    .setPlaceholder(T("Выберите отдел"))
+    .setPlaceholder("Выберите отдел")
     .addOptions(departments.slice(0, 25).map((department) => ({
       label: department.name.slice(0, 100),
       value: String(department.id),
-      description: T("Сейчас набор {0}", [status(department.recruitmentOpen)]),
+      description: formatText("Сейчас набор {0}", [status(department.recruitmentOpen)]),
       default: selected ? department.id === selected.id : false
     })));
   const components = [new ActionRowBuilder().addComponents(select)];
   if (selected) components.push(buttons(selected.id));
   return {
     embeds: [embed.setDescription(selected
-      ? T("Набор в **{0}** сейчас **{1}**.", [selected.name, status(selected.recruitmentOpen)])
-      : T("Выберите отдел, чтобы открыть или закрыть в него набор."))],
+      ? formatText("Набор в **{0}** сейчас **{1}**.", [selected.name, status(selected.recruitmentOpen)])
+      : "Выберите отдел, чтобы открыть или закрыть в него набор.")],
     components,
     flags: MessageFlags.Ephemeral
   };
@@ -1453,7 +1170,7 @@ function gameAfkTimestamp(value, style = "R") {
   const milliseconds = Date.parse(value);
   return Number.isFinite(milliseconds)
     ? `<t:${Math.floor(milliseconds / 1000)}:${style}>`
-    : T("время не определено");
+    : "время не определено";
 }
 
 const AFK_LOOKUP_TIMEOUT = Symbol("afk-lookup-timeout");
@@ -1477,7 +1194,7 @@ function buildGameAfkPanel(guildId, sessions = []) {
   // Who's away, until when and why - kept within Discord's 1024-character
   // field limit, the rest summed up in a last line.
   const lines = sessions.map((session) =>
-    T("• <@{0}> — вернётся {1} ({2}): {3}", [
+    formatText("• <@{0}> — вернётся {1} ({2}): {3}", [
       session.userId, gameAfkTimestamp(session.expiresAt), gameAfkTimestamp(session.expiresAt, "t"),
       String(session.reason ?? "").replace(/\s+/g, " ").slice(0, 100)
     ])
@@ -1490,28 +1207,28 @@ function buildGameAfkPanel(guildId, sessions = []) {
     shown.push(line);
     length += line.length + 1;
   }
-  if (shown.length < lines.length) shown.push(T("…и ещё {0}", [lines.length - shown.length]));
-  const activeList = shown.join("\n") || T("Никто сейчас не в AFK.");
+  if (shown.length < lines.length) shown.push(formatText("…и ещё {0}", [lines.length - shown.length]));
+  const activeList = shown.join("\n") || "Никто сейчас не в AFK.";
 
   const embed = new EmbedBuilder()
     .setColor(systemColor(guildId))
-    .setTitle(T("AFK-система"))
+    .setTitle("AFK-система")
     .setDescription(
-      T("Используйте AFK-систему, если вы **остаётесь в игре**, но временно отходите от компьютера. Нажмите **«Уйти в AFK»**, укажите причину и время отсутствия — они будут видны в этой панели. Список обновляется каждую минуту.\n\n") +
-      T("Если вернулись раньше — нажмите **«Вернуться из AFK»**. По окончании времени бот автоматически уберёт вас из списка и отправит уведомление в ЛС.")
+      "Используйте AFK-систему, если вы **остаётесь в игре**, но временно отходите от компьютера. Нажмите **«Уйти в AFK»**, укажите причину и время отсутствия — они будут видны в этой панели. Список обновляется каждую минуту.\n\n" +
+      "Если вернулись раньше — нажмите **«Вернуться из AFK»**. По окончании времени бот автоматически уберёт вас из списка и отправит уведомление в ЛС."
     )
-    .addFields({ name: T("Сейчас в AFK"), value: activeList });
+    .addFields({ name: "Сейчас в AFK", value: activeList });
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId("game_afk:start")
-      .setLabel(T("Уйти в AFK"))
-      .setEmoji(applicationEmoji("afk_leave"))
+      .setLabel("Уйти в AFK")
+
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId("game_afk:return")
-      .setLabel(T("Вернуться из AFK"))
-      .setEmoji(applicationEmoji("afk_return"))
+      .setLabel("Вернуться из AFK")
+
       .setStyle(ButtonStyle.Secondary)
   );
 
@@ -1527,19 +1244,19 @@ function buildGameAfkModal(guildId, scope = "game_afk") {
   const maxHours = getGuildConfig(guildId).afkMaxHours;
   const modal = new ModalBuilder()
     .setCustomId(modalCustomId(scope, "start-submit"))
-    .setTitle(T("Уйти в AFK"));
+    .setTitle("Уйти в AFK");
   const reason = new TextInputBuilder()
     .setCustomId("reason")
-    .setLabel(T("Причина"))
-    .setPlaceholder(T("Кратко укажите, почему вы отходите"))
+    .setLabel("Причина")
+    .setPlaceholder("Кратко укажите, почему вы отходите")
     .setStyle(TextInputStyle.Paragraph)
     .setMinLength(2)
     .setMaxLength(500)
     .setRequired(true);
   const duration = new TextInputBuilder()
     .setCustomId("duration")
-    .setLabel(T("Длительность в часах (максимум {0})", [maxHours]))
-    .setPlaceholder(T("Например: 1 или 0,5"))
+    .setLabel(formatText("Длительность в часах (максимум {0})", [maxHours]))
+    .setPlaceholder("Например: 1 или 0,5")
     .setStyle(TextInputStyle.Short)
     .setMaxLength(4)
     .setRequired(true);
@@ -1569,10 +1286,10 @@ function isValidLinkUrl(rawUrl) {
 function buildApplicationModal(departmentId, departmentName, questions = [], characterQuestion = {}) {
   const modal = new ModalBuilder()
     .setCustomId(modalCustomId("family_application", departmentId ?? "general"))
-    .setTitle(T("Заявка в {0}", [departmentName]).slice(0, 45));
+    .setTitle(formatText("Заявка в {0}", [departmentName]).slice(0, 45));
 
   const rows = [buildQuestionField("character", {
-    label: characterQuestion.label || T("IC имя / уровень персонажа / Static ID"),
+    label: characterQuestion.label || "IC имя / уровень персонажа / Static ID",
     placeholder: characterQuestion.placeholder,
     style: "short",
     required: true
@@ -1674,8 +1391,8 @@ async function rejectApplication(guild, thread, applicationKey, application, { r
     user,
     buildApplicationDmEmbed(
       application,
-      T("Заявка {0} отклонена", [application.uid]),
-      msg(guild.id, "application.rejected.dm", { retryIn: applicationRetryInText(guild.id) }),
+      formatText("Заявка {0} отклонена", [application.uid]),
+      msg("application.rejected.dm", { retryIn: applicationRetryInText(guild.id) }),
       0xeb5757
     )
   );
@@ -1683,8 +1400,8 @@ async function rejectApplication(guild, thread, applicationKey, application, { r
     guild,
     new EmbedBuilder()
       .setColor(0xeb5757)
-      .setTitle(T("Заявка отклонена | {0}", [application.uid]))
-      .setDescription(msg(guild.id, "application.rejected.adminlog", {
+      .setTitle(formatText("Заявка отклонена | {0}", [application.uid]))
+      .setDescription(msg("application.rejected.adminlog", {
         adminMention: `<@${decidedBy}>`,
         applicantMention: `<@${application.userId}>`,
         reason,
@@ -1693,37 +1410,13 @@ async function rejectApplication(guild, thread, applicationKey, application, { r
   );
   if (!thread) return;
   await thread.send(
-    successMessage(msg(guild.id, "application.rejected.channel.notice", {
+    msg("application.rejected.channel.notice", {
       uid: application.uid,
       adminMention: `<@${decidedBy}>`
-    }))
+    })
   );
   if (!await closeApplicationThread(thread, "Заявка отклонена")) {
-    throw new Error(T("Заявка отклонена, но ветку не удалось закрыть"));
-  }
-}
-
-// Internal maintenance uses the same decision path as Discord, with identity
-// and status preconditions so a stale request cannot reject another decision.
-async function rejectApplicationViaApi(guild, { uid, reason, expectedUserId, expectedStatus }) {
-  const entry = findApplicationByUid(uid);
-  if (!entry || entry[1].guildId !== guild.id) return { status: 404, body: { error: "Application not found" } };
-  const [key, application] = entry;
-  if (application.userId !== expectedUserId) return { status: 409, body: { error: "Applicant changed" } };
-  if (!lockTicketAction(key)) return { status: 409, body: { error: "Application is busy" } };
-  try {
-    if (application.status === "rejected" && application.decisionReason === reason) {
-      return { status: 200, body: { uid, status: "rejected", alreadyProcessed: true } };
-    }
-    if (!["new", "in_review"].includes(application.status) || application.status !== expectedStatus) {
-      return { status: 409, body: { error: "Application status changed" } };
-    }
-    const thread = application.channelId ? await guild.channels.fetch(application.channelId).catch(() => null) : null;
-    // Attribute an automated operation to the bot, not to an invented person.
-    await rejectApplication(guild, thread, key, application, { reason, decidedBy: guild.client.user.id });
-    return { status: 200, body: { uid, status: application.status, decisionReason: application.decisionReason } };
-  } finally {
-    releaseTicketAction(key);
+    throw new Error("Заявка отклонена, но ветку не удалось закрыть");
   }
 }
 
@@ -1738,7 +1431,7 @@ function applicationRejectReasons(guildId) {
 function buildApplicationRejectionModal(uid, guildId) {
   const modal = new ModalBuilder()
     .setCustomId(modalCustomId("application", "reject-reason", uid))
-    .setTitle(T("Отклонить заявку"));
+    .setTitle("Отклонить заявку");
   const reasons = applicationRejectReasons(guildId);
   if (reasons.length) {
     const select = new StringSelectMenuBuilder()
@@ -1746,24 +1439,24 @@ function buildApplicationRejectionModal(uid, guildId) {
       .setRequired(true)
       .setMinValues(1)
       .setMaxValues(1)
-      .setPlaceholder(T("Выберите причину"))
+      .setPlaceholder("Выберите причину")
       .addOptions(reasons.map((text, index) => ({ label: text.slice(0, 100), value: String(index) })));
     const comment = new TextInputBuilder()
       .setCustomId("reason_comment")
-      .setLabel(T("Комментарий (необязательно)"))
+      .setLabel("Комментарий (необязательно)")
       .setStyle(TextInputStyle.Paragraph)
       .setMaxLength(300)
       .setRequired(false);
     modal.addComponents(
-      new LabelBuilder().setLabel(T("Причина отклонения")).setStringSelectMenuComponent(select),
+      new LabelBuilder().setLabel("Причина отклонения").setStringSelectMenuComponent(select),
       new ActionRowBuilder().addComponents(comment)
     );
     return modal;
   }
   const reason = new TextInputBuilder()
     .setCustomId("reason")
-    .setLabel(T("Причина отклонения"))
-    .setPlaceholder(T("Укажите причину, по которой заявка отклонена"))
+    .setLabel("Причина отклонения")
+    .setPlaceholder("Укажите причину, по которой заявка отклонена")
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true);
   modal.addComponents(new ActionRowBuilder().addComponents(reason));
@@ -1784,25 +1477,25 @@ function readApplicationRejectReason(interaction) {
 // Why a request type isn't open to this member (its rank range, role and
 // warning rules from the site), or null when it is.
 function supportTypeDenial(type, member) {
-  if (!type || type.enabled === false) return T("Этот тип заявки сейчас отключён.");
+  if (!type || type.enabled === false) return "Этот тип заявки сейчас отключён.";
   const guildId = member.guild.id;
-  if (type.id === "warn_removal" && !isModuleEnabled(guildId, "warnings")) return T("Этот тип заявки сейчас отключён.");
-  if (type.id === "rank_change" && !isModuleEnabled(guildId, "ranks")) return T("Этот тип заявки сейчас отключён.");
+  if (type.id === "warn_removal" && !isModuleEnabled(guildId, "warnings")) return "Этот тип заявки сейчас отключён.";
+  if (type.id === "rank_change" && !isModuleEnabled(guildId, "ranks")) return "Этот тип заявки сейчас отключён.";
   const rules = type.visibility ?? {};
   if (isModuleEnabled(guildId, "ranks")) {
     const rank = getRankFromMemberRoles(member) ?? 0;
-    if (rules.minRank && rank < rules.minRank) return T("Эта заявка доступна с ранга {0}.", [rules.minRank]);
-    if (rules.maxRank && rank > rules.maxRank) return T("Эта заявка доступна до ранга {0} включительно.", [rules.maxRank]);
+    if (rules.minRank && rank < rules.minRank) return formatText("Эта заявка доступна с ранга {0}.", [rules.minRank]);
+    if (rules.maxRank && rank > rules.maxRank) return formatText("Эта заявка доступна до ранга {0} включительно.", [rules.maxRank]);
   }
   if (rules.anyRoleIds?.length && !rules.anyRoleIds.some((id) => member.roles.cache.has(id))) {
-    return T("Эта заявка доступна только с ролью {0}.", [rules.anyRoleIds.map((id) => `<@&${id}>`).join(T(" или "))]);
+    return formatText("Эта заявка доступна только с ролью {0}.", [rules.anyRoleIds.map((id) => `<@&${id}>`).join(" или ")]);
   }
   const blocked = rules.noneRoleIds?.find((id) => member.roles.cache.has(id));
-  if (blocked) return T("С ролью {0} эта заявка недоступна.", [`<@&${blocked}>`]);
+  if (blocked) return formatText("С ролью {0} эта заявка недоступна.", [`<@&${blocked}>`]);
   if (!isModuleEnabled(guildId, "warnings")) return null;
   const warnings = activeWarnCount(member);
-  if (rules.warnings === "has" && warnings < 1) return T("У вас нет активных варнов.");
-  if (rules.warnings === "none" && warnings > 0) return T("Эта заявка недоступна, пока у вас есть активные варны.");
+  if (rules.warnings === "has" && warnings < 1) return "У вас нет активных варнов.";
+  if (rules.warnings === "none" && warnings > 0) return "Эта заявка недоступна, пока у вас есть активные варны.";
   return null;
 }
 
@@ -1810,38 +1503,28 @@ function isSupportTypeAvailable(type, member) {
   return supportTypeDenial(type, member) === null;
 }
 
-const SUPPORT_TYPE_OPTION_EMOJIS = [
-  applicationEmoji("number_1"),
-  applicationEmoji("number_2"),
-  applicationEmoji("number_3"),
-  applicationEmoji("number_4"),
-  applicationEmoji("number_5"),
-  applicationEmoji("number_6")
-];
-
 function buildSupportTypeSelectPayload(nonce, member) {
   const available = getGuildConfig(member.guild.id).supportTypes
     .filter((type) => isSupportTypeAvailable(type, member))
     .slice(0, 25);
   if (available.length === 0) {
-    return { content: noticeMessage(T("Сейчас для вас нет доступных типов обращений.")), flags: MessageFlags.Ephemeral };
+    return { content: "Сейчас для вас нет доступных типов обращений.", flags: MessageFlags.Ephemeral };
   }
   const typeSelect = new StringSelectMenuBuilder()
     .setCustomId(`support:type_select:${nonce}`)
-    .setPlaceholder(T("Выберите тип заявки"))
+    .setPlaceholder("Выберите тип заявки")
     .setMinValues(1)
     .setMaxValues(1)
     .addOptions(
-      available.map((type, index) => ({
+      available.map((type) => ({
         label: type.label.slice(0, 100),
         value: type.id,
-        ...(SUPPORT_TYPE_OPTION_EMOJIS[index] ? { emoji: SUPPORT_TYPE_OPTION_EMOJIS[index] } : {})
       }))
     );
   const container = new ContainerBuilder()
     .setAccentColor(systemColor(member.guild.id))
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(T("{0} | Создать обращение", [applicationEmojiMention("create_ticket")]))
+      new TextDisplayBuilder().setContent("Создать обращение")
     )
     .addSeparatorComponents(
       new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
@@ -1870,7 +1553,7 @@ function buildSupportDetailsModal(nonce, type) {
 function yesNoSelect(customId, yesLabel, noLabel) {
   return new StringSelectMenuBuilder()
     .setCustomId(customId)
-    .setPlaceholder(T("Выберите ответ"))
+    .setPlaceholder("Выберите ответ")
     .setRequired(true)
     .addOptions(
       { label: yesLabel, value: "yes" },
@@ -1879,19 +1562,19 @@ function yesNoSelect(customId, yesLabel, noLabel) {
 }
 
 // Closing a rank-change request: the admin confirms the member meets the
-// server's own promotion conditions (set on the dashboard), shown above.
+// server's own promotion conditions, shown above.
 function buildRankChangeCloseModal(guildId, uid) {
   const modal = new ModalBuilder()
     .setCustomId(`support:rank-change-close:${uid}`)
-    .setTitle(T("Изменение ранга"));
+    .setTitle("Изменение ранга");
   const conditions = rankUpConditionsText(guildId);
   if (conditions) {
-    modal.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${T("Условия повышения")}**\n${conditions}`.slice(0, 4000)));
+    modal.addTextDisplayComponents(new TextDisplayBuilder().setContent(`**${"Условия повышения"}**\n${conditions}`.slice(0, 4000)));
   }
   modal.addLabelComponents(
     new LabelBuilder()
-      .setLabel(T("Участник выполнил условия повышения?"))
-      .setStringSelectMenuComponent(yesNoSelect("conditions_met", T("Да, выполнил"), T("Нет, не выполнил")))
+      .setLabel("Участник выполнил условия повышения?")
+      .setStringSelectMenuComponent(yesNoSelect("conditions_met", "Да, выполнил", "Нет, не выполнил"))
   );
   return modal;
 }
@@ -1899,11 +1582,11 @@ function buildRankChangeCloseModal(guildId, uid) {
 function buildWarnRemovalCloseModal(uid) {
   const modal = new ModalBuilder()
     .setCustomId(`support:warn-close:${uid}`)
-    .setTitle(T("Снятие варна"));
+    .setTitle("Снятие варна");
   modal.addComponents(
     new LabelBuilder()
-      .setLabel(T("Участник выполнил условия снятия варна?"))
-      .setStringSelectMenuComponent(yesNoSelect("condition_met", T("Да, выполнил"), T("Нет, не выполнил")))
+      .setLabel("Участник выполнил условия снятия варна?")
+      .setStringSelectMenuComponent(yesNoSelect("condition_met", "Да, выполнил", "Нет, не выполнил"))
   );
   return modal;
 }
@@ -1974,7 +1657,7 @@ async function createPrivateTicketThread(interaction, name, panelChannelId, revi
     ? await interaction.guild.channels.fetch(panelChannelId).catch(() => null)
     : interaction.channel;
   if (!parent?.isTextBased() || !parent.threads) {
-    throw new Error(T("Панель заявок должна находиться в обычном текстовом канале с поддержкой веток."));
+    throw new Error("Панель заявок должна находиться в обычном текстовом канале с поддержкой веток.");
   }
 
   await ensureTicketReviewerParentAccess(parent, reviewerRoleIds);
@@ -2004,18 +1687,13 @@ async function refreshApplicationPanel(guild) {
   const channel = await guild.channels.fetch(getGuildConfig(guild.id).applicationPanelChannelId).catch(() => null);
   if (!channel?.isTextBased()) return null;
   const messages = await channel.messages.fetch({ limit: 100 }).catch(() => null);
-  // Matched on the container's heading (in any language, so a language
-  // switch edits the old panel instead of posting a second one), not on "application:start" -
-  // that select menu is only rendered when a department has recruitment
-  // open (see buildApplicationPanel), so a message posted while every
-  // department was closed would never match again, and every refresh
-  // after that would send a new panel instead of editing the old one.
+  // Closed recruitment panels have no select menu. Match the title so
+  // an existing panel, including one published in English, can be updated.
+  const panelHeadings = ["## Оформление заявки в ", "## Applying to "];
   const panels = messages?.filter((message) => {
     if (message.author.id !== guild.client.user.id) return false;
     const json = JSON.stringify(message.components);
-    return variantsOf("## Оформление заявки в {0}\n").some((heading) =>
-      heading.split("{0}").every((part) => json.includes(JSON.stringify(part).slice(1, -1)))
-    );
+    return panelHeadings.some((heading) => json.includes(heading));
   });
   const current = panels?.first() ?? null;
   const duplicates = panels?.filter((message) => message.id !== current?.id) ?? [];
@@ -2048,18 +1726,7 @@ async function refreshStaticPanel(guild, channelId, componentId, payloadBuilder)
   return channel.send(payloadBuilder(guild.id));
 }
 
-// Config edits made through the dashboard update the bot's in-memory
-// config immediately (updateGuildConfig writes state.guildConfigs
-// synchronously), so anything read fresh on the next interaction already
-// sees the new value. But the panel messages already sitting in Discord
-// (application/support/admin) don't repaint themselves - they only used
-// to get regenerated on bot startup. Called (fire-and-forget) after any
-// site-initiated config or department write, so a color/department/
-// channel change shows up on the already-posted panels within seconds
-// instead of needing a restart or a manual click to force a re-render.
-// The requests and AFK panels; the old Discord admin
-// panel (gone - slash commands and the dashboard do the same) is removed once
-// and its setting cleared.
+// Refresh published panels after server settings change.
 async function refreshStaticGuildPanels(guild) {
   const { supportPanelChannelId, adminPanelChannelId, afkPanelChannelId } = getGuildConfig(guild.id);
   if (supportPanelChannelId) {
@@ -2098,37 +1765,6 @@ async function refreshGuildPanels(guild) {
   await refreshStaticGuildPanels(guild);
 }
 
-// Role mutes whose time is up: take the mute role off (members who left
-// meanwhile just have their record dropped - a rejoin won't bring back an
-// expired mute).
-async function liftExpiredRoleMutes(readyClient) {
-  const expired = await getExpiredRoleMutes();
-  for (const { guildId, userId } of expired) {
-    // Server briefly unavailable: the row stays and the next sweep retries.
-    const guild = readyClient.guilds.cache.get(guildId);
-    if (!guild) continue;
-    await runWithGuild(guildId, async () => {
-      // Re-muted since this sweep read the list: leave the new mute alone.
-      if (await getActiveRoleMute(guildId, userId)) return;
-      const member = await guild.members.fetch(userId).catch((error) => (error.code === 10007 ? null : Promise.reject(error)));
-      const { muteRoleId } = getSecuritySettings(guildId);
-      if (!member || !muteRoleId || !member.roles.cache.has(muteRoleId)) {
-        await clearExpiredRoleMute(guildId, userId);
-        return;
-      }
-      await member.roles.remove(muteRoleId, "Срок мьюта истёк");
-      await clearExpiredRoleMute(guildId, userId);
-      await sendLog(guild, new EmbedBuilder()
-        .setColor(0x27ae60)
-        .setTitle(T("Мьют снят автоматически"))
-        .setDescription(T("<@{0}> — срок мьюта истёк.", [userId]))
-      ).catch(() => null);
-    }).catch((error) => {
-      console.error(`[${guildId}] Не удалось снять истёкший мьют с ${userId}:`, error);
-    });
-  }
-}
-
 async function processExpiredGameAfkSessions(guild) {
   const expired = await takeExpiredGameAfkSessions(guild.id);
   if (!expired.length) return;
@@ -2139,15 +1775,15 @@ async function processExpiredGameAfkSessions(guild) {
       await user.send({
         embeds: [new EmbedBuilder()
           .setColor(systemColor(guild.id))
-          .setTitle(T("Время AFK завершилось"))
-          .setDescription(msg(guild.id, "afk.expired.dm"))],
+          .setTitle("Время AFK завершилось")
+          .setDescription(msg("afk.expired.dm"))],
         allowedMentions: { parse: [], users: [], roles: [] }
       }).catch(() => null);
     }
     await sendLog(guild, new EmbedBuilder()
       .setColor(0xf2c94c)
-      .setTitle(T("AFK завершён автоматически"))
-      .setDescription(msg(guild.id, "afk.expired.adminlog", {
+      .setTitle("AFK завершён автоматически")
+      .setDescription(msg("afk.expired.adminlog", {
         userMention: `<@${session.userId}>`,
         reason: String(session.reason).slice(0, 1024),
         startedAt: gameAfkTimestamp(session.startedAt, "F"),
@@ -2158,9 +1794,9 @@ async function processExpiredGameAfkSessions(guild) {
 
 function buildSupportTicketMessagePayload(ticket, user) {
   const statusLabels = {
-    new: T("Новая"),
-    in_review: T("На рассмотрении"),
-    closed: T("Закрыто")
+    new: "Новая",
+    in_review: "На рассмотрении",
+    closed: "Закрыто"
   };
   const closed = ticket.status === "closed";
   const reviewerMention = ticket.status === "new"
@@ -2171,7 +1807,7 @@ function buildSupportTicketMessagePayload(ticket, user) {
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
         `## ${supportTicketTitle(ticket)}\n` +
-        T("Статус: **{0}**{1}", [statusLabels[ticket.status] ?? T("Неизвестно"), reviewerMention])
+        formatText("Статус: **{0}**{1}", [statusLabels[ticket.status] ?? "Неизвестно", reviewerMention])
       )
     )
     .addSeparatorComponents(
@@ -2179,9 +1815,9 @@ function buildSupportTicketMessagePayload(ticket, user) {
     )
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        T("**Заявитель:** {0}<@{1}>\n", [user ? `${user.tag} · ` : "", ticket.userId]) +
-        T("**Тип заявки:** {0}\n\n", [supportRequestTypeLabel(ticket.guildId, ticket.requestType)]) +
-        T("**Детали:**\n{0}", [String(ticket.details ?? T("Не указаны")).slice(0, 3000)])
+        formatText("**Заявитель:** {0}<@{1}>\n", [user ? `${user.tag} · ` : "", ticket.userId]) +
+        formatText("**Тип заявки:** {0}\n\n", [supportRequestTypeLabel(ticket.guildId, ticket.requestType)]) +
+        formatText("**Детали:**\n{0}", [String(ticket.details ?? "Не указаны").slice(0, 3000)])
       )
     );
   if (!closed) {
@@ -2218,8 +1854,8 @@ async function finalizeSupportTicketClose(interaction, ticketKey, ticket, ticket
     user,
     new EmbedBuilder()
       .setColor(systemColor(interaction.guildId))
-      .setTitle(T("Обращение {0} закрыто", [ticket.uid]))
-      .setDescription(msg(interaction.guildId, "ticket.close.dm", {
+      .setTitle(formatText("Обращение {0} закрыто", [ticket.uid]))
+      .setDescription(msg("ticket.close.dm", {
         adminMention: `<@${interaction.user.id}>`,
         sideEffectLine
       }))
@@ -2228,8 +1864,8 @@ async function finalizeSupportTicketClose(interaction, ticketKey, ticket, ticket
     interaction.guild,
     new EmbedBuilder()
       .setColor(systemColor(interaction.guildId))
-      .setTitle(T("Обращение закрыто | {0}", [ticket.uid]))
-      .setDescription(msg(interaction.guildId, "ticket.close.adminlog", {
+      .setTitle(formatText("Обращение закрыто | {0}", [ticket.uid]))
+      .setDescription(msg("ticket.close.adminlog", {
         adminMention: `<@${interaction.user.id}>`,
         openerMention: `<@${ticket.userId}>`,
         channel: String(interaction.channel),
@@ -2237,10 +1873,10 @@ async function finalizeSupportTicketClose(interaction, ticketKey, ticket, ticket
       }))
   );
   await interaction.channel.send(
-    successMessage(msg(interaction.guildId, "ticket.close.thread.notice", {
+    msg("ticket.close.thread.notice", {
       uid: ticket.uid,
       adminMention: `<@${interaction.user.id}>`
-    }))
+    })
   );
   if (interaction.channel.isThread()) {
     await interaction.channel.setLocked(true, "Обращение закрыто");
@@ -2261,14 +1897,14 @@ async function createGeneralSupportTicket(interaction, requestType, details) {
       : null;
     await interaction.editReply({
       content: existingChannel
-        ? noticeMessage(T("У вас уже есть активное обращение: {0}.", [existingChannel]))
-        : noticeMessage(T("У вас уже есть активное обращение. Дождитесь ответа администрации."))
+        ? formatText("У вас уже есть активное обращение: {0}.", [existingChannel])
+        : "У вас уже есть активное обращение. Дождитесь ответа администрации."
     });
     return;
   }
 
   await interaction.editReply({
-    content: loadingMessage(T("Пожалуйста, подождите, ваше обращение создаётся..."))
+    content: "Пожалуйста, подождите, ваше обращение создаётся..."
   });
   const uid = createTicketUid("S", tickets, getApplications());
   const ticketId = `${interaction.user.id}-${Date.now()}`;
@@ -2299,14 +1935,14 @@ async function createGeneralSupportTicket(interaction, requestType, details) {
   await addTicketThreadMembers(channel, [interaction.user.id]);
   await channel.setInvitable(false, "Все участники обращения добавлены").catch(() => null);
   await interaction.editReply({
-    content: successMessage(msg(interaction.guildId, "ticket.create.confirm.channel", { channel: String(channel) }))
+    content: msg("ticket.create.confirm.channel", { channel: String(channel) })
   });
   await dmUserEmbed(
     interaction.user,
     buildApplicationDmEmbed(
       ticket,
-      T("Обращение создано"),
-      msg(interaction.guildId, "ticket.create.dm", { channel: String(channel) }),
+      "Обращение создано",
+      msg("ticket.create.dm", { channel: String(channel) }),
       0x56ccf2
     )
   );
@@ -2314,8 +1950,8 @@ async function createGeneralSupportTicket(interaction, requestType, details) {
     interaction.guild,
     new EmbedBuilder()
       .setColor(systemColor(interaction.guildId))
-      .setTitle(T("Новое обращение | {0}", [uid]))
-      .setDescription(msg(interaction.guildId, "ticket.create.adminlog", {
+      .setTitle(formatText("Новое обращение | {0}", [uid]))
+      .setDescription(msg("ticket.create.adminlog", {
         openerMention: `<@${interaction.user.id}>`,
         requestTypeLabel: supportRequestTypeLabel(interaction.guildId, requestType),
         channel: String(channel)
@@ -2451,24 +2087,22 @@ async function sendLog(guild, embed) {
 function memberEmbed(user, rank, warnCount, member = null) {
   const embed = new EmbedBuilder()
     .setColor(systemColor(member?.guild?.id))
-    .setTitle(T("Профиль: {0}", [user.username]))
+    .setTitle(formatText("Профиль: {0}", [user.username]))
     .setThumbnail(user.displayAvatarURL())
     .addFields({ name: "Discord", value: `<@${user.id}>`, inline: true });
   if (!member || isModuleEnabled(member.guild.id, "ranks")) {
-    embed.addFields({ name: T("Ранг"), value: rankDisplayName(member?.guild?.id, rank), inline: true });
+    embed.addFields({ name: "Ранг", value: rankDisplayName(member?.guild?.id, rank), inline: true });
   }
   if (!member || isModuleEnabled(member.guild.id, "warnings")) {
-    embed.addFields({ name: T("Варны"), value: String(warnCount), inline: true });
+    embed.addFields({ name: "Варны", value: String(warnCount), inline: true });
   }
   return embed;
 }
 
 async function registerSlashCommands() {
-  const { DISCORD_TOKEN } = process.env;
-  // The Reevun application (public; a variable of the same name overrides it).
-  const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || REEVUN_APPLICATION_ID;
-  if (!DISCORD_TOKEN) {
-    console.error("Не удалось авто-зарегистрировать slash-команды: не задан DISCORD_TOKEN.");
+  const { DISCORD_TOKEN, DISCORD_CLIENT_ID } = process.env;
+  if (!DISCORD_TOKEN || !DISCORD_CLIENT_ID) {
+    console.error("Для регистрации slash-команд нужны DISCORD_TOKEN и DISCORD_CLIENT_ID.");
     return;
   }
   const rest = new REST({ version: "10" }).setToken(DISCORD_TOKEN);
@@ -2480,14 +2114,7 @@ async function registerSlashCommands() {
 
 // Runs the per-guild boot sequence (panels, role sync, ticket thread sync)
 // for one guild - called once per guild the bot is in.
-function initializeGuild(guild) {
-  return runWithGuild(guild.id, () => initializeGuildInLanguage(guild));
-}
-
-async function initializeGuildInLanguage(guild) {
-  await disableRetiredAutomodRules(guild).catch((error) => {
-    console.error(`[${guild.id}] Could not disable retired Reevun AutoMod rules:`, error.message);
-  });
+async function initializeGuild(guild) {
   await processExpiredGameAfkSessions(guild).catch((error) => {
     console.error(`[${guild.id}] Не удалось обработать просроченные AFK-сессии при старте:`, error);
   });
@@ -2550,7 +2177,7 @@ async function handleClientReady(readyClient) {
   }
   const gameAfkSweep = setInterval(() => {
     for (const guild of readyClient.guilds.cache.values()) {
-      runWithGuild(guild.id, () => processExpiredGameAfkSessions(guild)).catch((error) => {
+      processExpiredGameAfkSessions(guild).catch((error) => {
         console.error(`[${guild.id}] Failed to process expired AFK sessions:`, error);
       });
     }
@@ -2573,13 +2200,6 @@ async function handleClientReady(readyClient) {
     });
   }, GUILD_MAINTENANCE_INTERVAL_MS);
   guildMaintenanceSweep.unref?.();
-
-  const roleMuteSweep = setInterval(() => {
-    liftExpiredRoleMutes(readyClient).catch((error) => {
-      console.error("Failed to lift expired role mutes:", error);
-    });
-  }, ROLE_MUTE_SWEEP_INTERVAL_MS);
-  roleMuteSweep.unref?.();
 
   const departedMemberSweep = setInterval(() => {
     pruneStaleDepartedMemberSnapshots(DEPARTED_MEMBER_SNAPSHOT_MAX_AGE_MS).catch((error) => {
@@ -2643,14 +2263,8 @@ async function handleGuildMemberRemove(member) {
 }
 
 client.on(Events.GuildMemberRemove, (member) => {
-  runWithGuild(member.guild.id, () => handleGuildMemberRemove(member)).catch((error) => {
+  handleGuildMemberRemove(member).catch((error) => {
     console.error("Guild member removal processing failed:", error);
-  });
-});
-
-client.on(Events.GuildBanAdd, (ban) => {
-  runWithGuild(ban.guild.id, () => deleteUserProfile(ban.guild.id, ban.user.id)).catch((error) => {
-    console.error("Guild ban user cleanup failed:", error);
   });
 });
 
@@ -2709,8 +2323,8 @@ async function handleGuildMemberAdd(member) {
       });
       await sendLog(member.guild, new EmbedBuilder()
         .setColor(0xf2c94c)
-        .setTitle(T("Предупреждения восстановлены при перезаходе"))
-        .setDescription(T("<@{0}> вернулся на сервер — восстановлено **{1}/3** активных предупреждений.", [member.id, restoredWarnings.length]))
+        .setTitle("Предупреждения восстановлены при перезаходе")
+        .setDescription(formatText("<@{0}> вернулся на сервер — восстановлено **{1}/3** активных предупреждений.", [member.id, restoredWarnings.length]))
       ).catch(() => null);
     }
 
@@ -2719,7 +2333,7 @@ async function handleGuildMemberAdd(member) {
 }
 
 client.on(Events.GuildMemberAdd, (member) => {
-  runWithGuild(member.guild.id, () => handleGuildMemberAdd(member)).catch((error) => {
+  handleGuildMemberAdd(member).catch((error) => {
     console.error("Guild member addition processing failed:", error);
   });
 });
@@ -2727,7 +2341,6 @@ client.on(Events.GuildMemberAdd, (member) => {
 async function handleGuildMemberUpdate(oldMember, newMember) {
   if (!oldMember.partial && !oldMember.roles.cache.equals(newMember.roles.cache)) {
     await features.onMemberRolesChanged(oldMember, newMember).catch((error) => console.error(`[${newMember.guild.id}] Cabinet role check failed:`, error));
-    await features.refreshCabinetProfile(newMember.guild, newMember.id).catch(() => null);
   }
   if (!isModuleEnabled(newMember.guild.id, "ranks")) return;
   const oldRank = getRankFromMemberRoles(oldMember);
@@ -2755,27 +2368,27 @@ async function handleGuildMemberUpdate(oldMember, newMember) {
     newMember.guild,
     new EmbedBuilder()
       .setColor(0xf2c94c)
-      .setTitle(T("Ранг изменён через роли Discord"))
-      .setDescription(`<@${newMember.id}>: **${oldRank ?? T("нет")} → ${newRank ?? T("нет")}**.`)
+      .setTitle("Ранг изменён через роли Discord")
+      .setDescription(`<@${newMember.id}>: **${oldRank ?? "нет"} → ${newRank ?? "нет"}**.`)
       .addFields({
-        name: T("Администратор"),
-        value: auditEntry?.executor?.id ? `<@${auditEntry.executor.id}>` : T("Не удалось определить"),
+        name: "Администратор",
+        value: auditEntry?.executor?.id ? `<@${auditEntry.executor.id}>` : "Не удалось определить",
         inline: true
       })
   );
 }
 
 client.on(Events.GuildMemberUpdate, (oldMember, newMember) => {
-  runWithGuild(newMember.guild.id, () => handleGuildMemberUpdate(oldMember, newMember)).catch((error) => {
+  handleGuildMemberUpdate(oldMember, newMember).catch((error) => {
     console.error("Guild member update processing failed:", error);
   });
 });
 
-// Modules toggled off from the dashboard's Settings page block their
+// Modules toggled off in /settings block their
 // interactions in the bot. Gated at customId level here (one place) instead
 // of inside each handler - buttons posted before the switch was flipped may
 // still be on screen. issueWarn() checks the warnings module too, for the
-// paths that don't go through a button (automod, the dashboard).
+// paths that perform warning actions.
 const AFK_MODULE_CUSTOM_IDS = ["game_afk:start", "game_afk:return", "support:afk", "afk_panel:start", "afk_panel:return", "afk_panel:list"];
 const AFK_MODULE_CUSTOM_ID_PREFIXES = ["game_afk:start-submit:", "afk_panel:start-submit:"];
 const WARNINGS_MODULE_CUSTOM_IDS = ["support:warnings", "cabinet:warn"];
@@ -2796,7 +2409,7 @@ function matchesModuleCustomId(customId, ids, prefixes) {
 }
 
 async function replyModuleDisabled(interaction, label) {
-  const message = { content: noticeMessage(T("Модуль «{0}» отключён на этом сервере.", [label])), flags: MessageFlags.Ephemeral };
+  const message = { content: formatText("Модуль «{0}» отключён на этом сервере.", [label]), flags: MessageFlags.Ephemeral };
   if (interaction.deferred || interaction.replied) await interaction.editReply(message).catch(() => null);
   else await interaction.reply(message).catch(() => null);
 }
@@ -2820,9 +2433,9 @@ async function logCommandUsage(interaction) {
   const options = describeCommandOptions(interaction.options.data);
   await sendLog(interaction.guild, new EmbedBuilder()
     .setColor(0x2f80ed)
-    .setTitle(T("Использована команда"))
-    .setDescription(T("<@{0}> использовал **/{1}** в <#{2}>", [interaction.user.id, interaction.commandName, interaction.channelId]))
-    .addFields({ name: T("Параметры"), value: (options || T("Нет")).slice(0, 1024) })
+    .setTitle("Использована команда")
+    .setDescription(formatText("<@{0}> использовал **/{1}** в <#{2}>", [interaction.user.id, interaction.commandName, interaction.channelId]))
+    .addFields({ name: "Параметры", value: (options || "Нет").slice(0, 1024) })
   ).catch(() => null);
 }
 
@@ -2847,7 +2460,7 @@ async function startApplication(interaction, departmentIdRaw) {
   // is governed purely by its own toggle once departments exist.
   if (!departmentIdRaw && !isFamilyRecruitmentOpen(interaction.guildId)) {
     await interaction.reply({
-      content: noticeMessage(T("Набор в семью сейчас закрыт.")),
+      content: "Набор в семью сейчас закрыт.",
       flags: MessageFlags.Ephemeral
     });
     void resetApplicationPanel();
@@ -2855,14 +2468,14 @@ async function startApplication(interaction, departmentIdRaw) {
   }
 
   let departmentId = null;
-  let departmentName = T("семью");
+  let departmentName = "семью";
   let department = null;
   if (departmentIdRaw) {
     departmentId = departmentIdRaw;
     department = await getDepartmentById(interaction.guildId, departmentId);
     if (!department?.recruitmentOpen) {
       await interaction.reply({
-        content: noticeMessage(T("Этот состав сейчас закрыт для набора.")),
+        content: "Этот состав сейчас закрыт для набора.",
         flags: MessageFlags.Ephemeral
       });
       void resetApplicationPanel();
@@ -2874,7 +2487,7 @@ async function startApplication(interaction, departmentIdRaw) {
   const rank = getRankFromMemberRoles(interaction.member);
   if (rank) {
     await interaction.reply({
-      content: noticeMessage(T("Подать заявку на вступление можно только участникам без роли в семье.")),
+      content: "Подать заявку на вступление можно только участникам без роли в семье.",
       flags: MessageFlags.Ephemeral
     });
     void resetApplicationPanel();
@@ -2885,7 +2498,7 @@ async function startApplication(interaction, departmentIdRaw) {
   const existingApplication = getLatestApplicationForUser(interaction.guildId, interaction.user.id, applications);
   if (existingApplication && !["accepted", "rejected", "closed"].includes(existingApplication.status)) {
     await interaction.reply({
-      content: noticeMessage(T("У вас уже есть активная заявка на вступление.")),
+      content: "У вас уже есть активная заявка на вступление.",
       flags: MessageFlags.Ephemeral
     });
     void resetApplicationPanel();
@@ -2897,7 +2510,7 @@ async function startApplication(interaction, departmentIdRaw) {
     const retryAt = rejectedApplicationClosedAt + applicationRetryCooldownMs(interaction.guildId);
     if (Number.isFinite(rejectedApplicationClosedAt) && Date.now() < retryAt) {
       await interaction.reply({
-        content: noticeMessage(T("После отклонения заявки новую можно подать {0}.", [discordTimestampFromMs(retryAt)])),
+        content: formatText("После отклонения заявки новую можно подать {0}.", [discordTimestampFromMs(retryAt)]),
         flags: MessageFlags.Ephemeral
       });
       void resetApplicationPanel();
@@ -2928,23 +2541,23 @@ async function runMemberAction(interaction, system, action, members, reason, { r
       const currentIndex = rankOrder.indexOf(oldRank);
       const nextIndex = action === "add" ? currentIndex + 1 : currentIndex - 1;
       if (currentIndex < 0 || nextIndex < 0 || nextIndex >= rankOrder.length) {
-        failed.push(T("<@{0}> — ранг изменить нельзя", [member.id]));
+        failed.push(formatText("<@{0}> — ранг изменить нельзя", [member.id]));
         continue;
       }
       const newRank = rankOrder[nextIndex];
       try {
         await syncMemberRankRole(member, newRank, interaction.user.id);
         await addUserAudit(member.id, "rank", { oldRank, newRank, adminId: interaction.user.id, reason, guildId: member.guild.id });
-        await dmUser(member, { embeds: [new EmbedBuilder().setColor(systemColor(interaction.guildId)).setTitle(T("Ваш ранг изменён")).setDescription(`**${rankDisplayName(interaction.guildId, oldRank)} → ${rankDisplayName(interaction.guildId, newRank)}**`).addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${interaction.user.id}>` })] });
+        await dmUser(member, { embeds: [new EmbedBuilder().setColor(systemColor(interaction.guildId)).setTitle("Ваш ранг изменён").setDescription(`**${rankDisplayName(interaction.guildId, oldRank)} → ${rankDisplayName(interaction.guildId, newRank)}**`).addFields({ name: "Причина", value: reason }, { name: "Администратор", value: `<@${interaction.user.id}>` })] });
         completed.push(`<@${member.id}> — **${rankDisplayName(interaction.guildId, oldRank)} → ${rankDisplayName(interaction.guildId, newRank)}**`);
         logLines.push(`<@${member.id}> — **${oldRank} → ${newRank}**`);
       } catch (error) {
         failed.push(`<@${member.id}> — ${error.message}`);
       }
     }
-    if (logLines.length) await sendLog(interaction.guild, new EmbedBuilder().setColor(0xf2c94c).setTitle(action === "add" ? T("Участники повышены") : T("Участники понижены")).setDescription(logLines.join("\n")).addFields({ name: T("Причина"), value: reason }, { name: T("Администратор"), value: `<@${interaction.user.id}>` }));
+    if (logLines.length) await sendLog(interaction.guild, new EmbedBuilder().setColor(0xf2c94c).setTitle(action === "add" ? "Участники повышены" : "Участники понижены").setDescription(logLines.join("\n")).addFields({ name: "Причина", value: reason }, { name: "Администратор", value: `<@${interaction.user.id}>` }));
     return adminActionResult(
-        action === "add" ? T("Ранг повышен у следующих участников") : T("Ранг понижен у следующих участников"),
+        action === "add" ? "Ранг повышен у следующих участников" : "Ранг понижен у следующих участников",
         completed,
         failed
       );
@@ -2961,10 +2574,10 @@ async function runMemberAction(interaction, system, action, members, reason, { r
       if (action === "add") {
         try {
           const count = await issueWarn(member, { reason, issuedBy: interaction.user.id, removalCondition });
-          completed.push(T("<@{0}> — выдан варн **{1}/3**", [member.id, count]));
+          completed.push(formatText("<@{0}> — выдан варн **{1}/3**", [member.id, count]));
           logLines.push(`<@${member.id}> — **${count}/3**`);
         } catch (error) {
-          failed.push(T("<@{0}> — варн выдать нельзя: {1}", [member.id, error.message]));
+          failed.push(formatText("<@{0}> — варн выдать нельзя: {1}", [member.id, error.message]));
         }
       } else {
         const removed = warnings[member.id].active.pop();
@@ -2972,23 +2585,23 @@ async function runMemberAction(interaction, system, action, members, reason, { r
         if (removed) await addUserAudit(member.id, "warn", { action: "remove", adminId: interaction.user.id, reason, warnReason: removed.reason, guildId: member.guild.id });
         await syncWarnRoles(member, warnings[member.id].active.length);
         if (removed) await features.onWarnRemoved(member.guild, member.id);
-        if (removed) completed.push(T("<@{0}> — варн снят, осталось **{1}/3**", [member.id, warnings[member.id].active.length]));
-        else failed.push(T("<@{0}> — активных варнов нет", [member.id]));
-        if (removed) logLines.push(T("<@{0}> — осталось **{1}/3**", [member.id, warnings[member.id].active.length]));
+        if (removed) completed.push(formatText("<@{0}> — варн снят, осталось **{1}/3**", [member.id, warnings[member.id].active.length]));
+        else failed.push(formatText("<@{0}> — активных варнов нет", [member.id]));
+        if (removed) logLines.push(formatText("<@{0}> — осталось **{1}/3**", [member.id, warnings[member.id].active.length]));
       }
     }
-    if (logLines.length) await sendLog(interaction.guild, new EmbedBuilder().setColor(action === "add" ? 0xeb5757 : 0x27ae60).setTitle(action === "add" ? T("Варны выданы") : T("Варны сняты")).setDescription(msg(interaction.guildId, action === "add" ? "warn.bulkAdd.adminlog" : "warn.bulkRemove.adminlog", {
+    if (logLines.length) await sendLog(interaction.guild, new EmbedBuilder().setColor(action === "add" ? 0xeb5757 : 0x27ae60).setTitle(action === "add" ? "Варны выданы" : "Варны сняты").setDescription(msg(action === "add" ? "warn.bulkAdd.adminlog" : "warn.bulkRemove.adminlog", {
       entriesList: logLines.join("\n"),
       reason,
       moderatorMention: `<@${interaction.user.id}>`
     })));
     return adminActionResult(
-        action === "add" ? T("Варны выданы следующим участникам") : T("Варны сняты у следующих участников"),
+        action === "add" ? "Варны выданы следующим участникам" : "Варны сняты у следующих участников",
         completed,
         failed
       );
   }
-  return errorMessage(T("Действие административной панели не найдено."));
+  return "Действие административной панели не найдено.";
 }
 
 // The member-facing and moderation slash commands - each one mirrors a
@@ -3000,13 +2613,13 @@ async function handleMemberCommand(interaction) {
   // as their first option; the options it needs are checked below.
   const sub = interaction.options.getString("action");
   const moduleStates = moduleStatesOf(guildId);
-  const deny = (text) => interaction.reply({ content: noticeMessage(text), flags: MessageFlags.Ephemeral });
-  const fail = (text) => interaction.reply({ content: errorMessage(text), flags: MessageFlags.Ephemeral });
+  const deny = (text) => interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+  const fail = (text) => interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
 
   if (commandName === "profile") {
     const target = interaction.options.getMember("member") ?? interaction.member;
     if (target.id !== interaction.user.id && !memberCan(interaction.member, "cabinets.view")) {
-      await deny(T("Чужой профиль может смотреть только администрация сервера."));
+      await deny("Чужой профиль может смотреть только администрация сервера.");
       return true;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -3021,21 +2634,21 @@ async function handleMemberCommand(interaction) {
 
   if (commandName === "afk") {
     if (moduleStates.afk === false) {
-      await replyModuleDisabled(interaction, T("AFK-лист"));
+      await replyModuleDisabled(interaction, "AFK-лист");
       return true;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (sub === "return") {
       const session = await removeGameAfkSession(guildId, interaction.user.id);
       if (!session) {
-        await interaction.editReply({ content: noticeMessage(T("Вы сейчас не находитесь в AFK.")) });
+        await interaction.editReply({ content: "Вы сейчас не находитесь в AFK." });
         return true;
       }
-      await interaction.editReply({ content: successMessage(T("Вы вернулись из AFK.")) });
+      await interaction.editReply({ content: "Вы вернулись из AFK." });
       await sendLog(interaction.guild, new EmbedBuilder()
         .setColor(0x27ae60)
-        .setTitle(T("Пользователь вернулся из AFK"))
-        .setDescription(msg(guildId, "afk.return.adminlog", {
+        .setTitle("Пользователь вернулся из AFK")
+        .setDescription(msg("afk.return.adminlog", {
           userMention: `<@${interaction.user.id}>`,
           reason: String(session.reason).slice(0, 1024),
           startedAt: gameAfkTimestamp(session.startedAt, "F"),
@@ -3046,48 +2659,48 @@ async function handleMemberCommand(interaction) {
     const minutes = interaction.options.getInteger("minutes");
     const reason = interaction.options.getString("reason")?.trim();
     if (!minutes || !reason) {
-      await interaction.editReply({ content: errorMessage(T("Чтобы уйти в AFK, укажите минуты и причину.")) });
+      await interaction.editReply({ content: "Чтобы уйти в AFK, укажите минуты и причину." });
       return true;
     }
     const maxHours = getGuildConfig(guildId).afkMaxHours;
     if (minutes > maxHours * 60) {
-      await interaction.editReply({ content: errorMessage(T("Укажите не больше {0} мин. — это лимит AFK на сервере.", [maxHours * 60])) });
+      await interaction.editReply({ content: formatText("Укажите не больше {0} мин. — это лимит AFK на сервере.", [maxHours * 60]) });
       return true;
     }
     const current = await getGameAfkSession(guildId, interaction.user.id);
     if (current && Date.parse(current.expiresAt) > Date.now()) {
-      await interaction.editReply({ content: noticeMessage(T("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)])) });
+      await interaction.editReply({ content: formatText("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)]) });
       return true;
     }
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + minutes * 60 * 1000);
     await saveGameAfkSession({ guildId, userId: interaction.user.id, reason, startedAt, expiresAt });
-    await interaction.editReply({ content: successMessage(T("Вы ушли в AFK и вернётесь {0}.", [gameAfkTimestamp(expiresAt.toISOString())])) });
+    await interaction.editReply({ content: formatText("Вы ушли в AFK и вернётесь {0}.", [gameAfkTimestamp(expiresAt.toISOString())]) });
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(0x2f80ed)
-      .setTitle(T("Пользователь ушёл в AFK"))
-      .setDescription(msg(guildId, "afk.start.adminlog", {
+      .setTitle("Пользователь ушёл в AFK")
+      .setDescription(msg("afk.start.adminlog", {
         userMention: `<@${interaction.user.id}>`,
         expiresAt: gameAfkTimestamp(expiresAt.toISOString(), "F"),
         reason: reason.slice(0, 1024),
-        durationLabel: T("{0} мин.", [minutes])
+        durationLabel: formatText("{0} мин.", [minutes])
       })));
     return true;
   }
 
   if (commandName === "rank" && moduleStates.ranks === false) {
-    await replyModuleDisabled(interaction, T("Ранги"));
+    await replyModuleDisabled(interaction, "Ранги");
     return true;
   }
 
   if (commandName === "rank") {
     if (!memberCan(interaction.member, "ranks.manage")) {
-      await deny(T("Эта команда доступна только администрации сервера."));
+      await deny("Эта команда доступна только администрации сервера.");
       return true;
     }
     const target = interaction.options.getMember("member");
     if (!target) {
-      await fail(T("Участник не найден на сервере."));
+      await fail("Участник не найден на сервере.");
       return true;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -3099,7 +2712,7 @@ async function handleMemberCommand(interaction) {
 
   if (commandName === "recruitment") {
     if (!memberCan(interaction.member, "applications.review")) {
-      await deny(T("Эта команда доступна только администрации сервера."));
+      await deny("Эта команда доступна только администрации сервера.");
       return true;
     }
     await interaction.reply(await buildRecruitmentPayload(guildId));
@@ -3115,18 +2728,18 @@ async function acceptApplication(interaction, uid, rank) {
   const applicationEntry = findApplicationByUid(uid);
   if (!applicationEntry || applicationEntry[1].channelId !== interaction.channelId) {
     await interaction.reply({
-      content: errorMessage(T("Заявка не найдена или не относится к этой ветке.")),
+      content: "Заявка не найдена или не относится к этой ветке.",
       flags: MessageFlags.Ephemeral
     });
     return;
   }
   const [applicationKey, application] = applicationEntry;
   if (["accepted", "rejected", "closed"].includes(application.status)) {
-    await interaction.reply({ content: noticeMessage(T("Заявка уже закрыта.")), flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: "Заявка уже закрыта.", flags: MessageFlags.Ephemeral });
     return;
   }
   if (!lockTicketAction(applicationKey)) {
-    await interaction.reply({ content: noticeMessage(T("Этим уже занимается другой администратор, подождите.")), flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: "Этим уже занимается другой администратор, подождите.", flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -3137,7 +2750,7 @@ async function acceptApplication(interaction, uid, rank) {
   if (!member) {
     releaseTicketAction(applicationKey);
     await interaction.followUp({
-      content: errorMessage(T("Кандидат больше не находится на Discord-сервере.")),
+      content: "Кандидат больше не находится на Discord-сервере.",
       flags: MessageFlags.Ephemeral
     });
     return;
@@ -3147,7 +2760,7 @@ async function acceptApplication(interaction, uid, rank) {
     const acceptedRoleIds = verifiedMemberRoleId ? [verifiedMemberRoleId] : [];
     if (acceptedRoleIds.length) {
       await assertCanManageRankRoles(member, acceptedRoleIds, interaction.user.id);
-      await member.roles.add(acceptedRoleIds, `Принята заявка в ${application.departmentName ?? T("семью")}`);
+      await member.roles.add(acceptedRoleIds, `Принята заявка в ${application.departmentName ?? "семью"}`);
     }
     if (rank !== null && isModuleEnabled(member.guild.id, "ranks")) {
       const oldRank = getRankFromMemberRoles(member);
@@ -3169,7 +2782,7 @@ async function acceptApplication(interaction, uid, rank) {
   } catch (error) {
     releaseTicketAction(applicationKey);
     await interaction.followUp({
-      content: errorMessage(T("Не удалось принять заявку: не получилось выдать роли кандидату. {0}", [error.message])),
+      content: formatText("Не удалось принять заявку: не получилось выдать роли кандидату. {0}", [error.message]),
       flags: MessageFlags.Ephemeral
     });
     return;
@@ -3199,15 +2812,15 @@ async function acceptApplication(interaction, uid, rank) {
     user,
     buildApplicationDmEmbed(
       application,
-      T("Заявка {0} принята", [application.uid]),
-      msg(interaction.guildId, "application.accepted.dm", { adminMention: `<@${interaction.user.id}>` }),
+      formatText("Заявка {0} принята", [application.uid]),
+      msg("application.accepted.dm", { adminMention: `<@${interaction.user.id}>` }),
       0x27ae60
     )
   );
   const acceptedLog = new EmbedBuilder()
       .setColor(0x27ae60)
-      .setTitle(T("Заявка принята | {0}", [application.uid]))
-      .setDescription(msg(interaction.guildId, "application.accepted.adminlog", {
+      .setTitle(formatText("Заявка принята | {0}", [application.uid]))
+      .setDescription(msg("application.accepted.adminlog", {
         adminMention: `<@${interaction.user.id}>`,
         applicantMention: `<@${application.userId}>`,
         channel: String(interaction.channel),
@@ -3217,28 +2830,26 @@ async function acceptApplication(interaction, uid, rank) {
   // The rank picker closes with what was done.
   if (interaction.isStringSelectMenu()) {
     await interaction.editReply({
-      content: successMessage(T("Заявка принята, ранг: {0}.", [rankDisplayName(interaction.guildId, rank)])),
+      content: formatText("Заявка принята, ранг: {0}.", [rankDisplayName(interaction.guildId, rank)]),
       components: []
     }).catch(() => null);
   }
   // Public note in the application thread, so the applicant sees the
   // decision where they applied.
-  await interaction.channel.send(successMessage(
-    T("Заявку **{0}** принял <@{1}>.", [application.uid, interaction.user.id])
-  )).catch(() => null);
+  await interaction.channel.send(formatText("Заявку **{0}** принял <@{1}>.", [application.uid, interaction.user.id])).catch(() => null);
   // The new member's personal channel.
   if (getGuildConfig(interaction.guildId).cabinetCategoryId) {
     const [icName, , staticId] = splitCharacterInfo(application.characterInfo);
     await features.createCabinet(interaction.guild, member, { icName, staticId }).catch(async (error) => {
       console.error(`[${interaction.guildId}] Personal cabinet failed:`, error);
       await interaction.followUp({
-        content: noticeMessage(T("Заявка принята, но личный кабинет создать не удалось: {0}", [error.message])),
+        content: formatText("Заявка принята, но личный кабинет создать не удалось: {0}", [error.message]),
         flags: MessageFlags.Ephemeral
       }).catch(() => null);
     });
   }
   if (!await closeApplicationThread(interaction.channel, "Заявка принята")) {
-    throw new Error(T("Заявка принята, но ветку не удалось закрыть"));
+    throw new Error("Заявка принята, но ветку не удалось закрыть");
   }
   return;
 }
@@ -3246,7 +2857,7 @@ async function acceptApplication(interaction, uid, rank) {
 async function handleInteraction(interaction) {
   const retiredComponent = /^(?:setup:|event:|application:(?:server(?:-pick|:)|start-in:))/;
   if (retiredComponent.test(interaction.customId ?? "")) {
-    await interaction.reply({ content: noticeMessage(T("Эта кнопка больше не используется.")), flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: "Эта кнопка больше не используется.", flags: MessageFlags.Ephemeral });
     return;
   }
   const settings = interaction.isChatInputCommand() && interaction.commandName === "settings"
@@ -3258,7 +2869,7 @@ async function handleInteraction(interaction) {
     return;
   }
   if (interaction.isChatInputCommand() && !slashCommandNames.has(interaction.commandName)) {
-    await interaction.reply({ content: noticeMessage("Эта команда больше не используется."), flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: "Эта команда больше не используется.", flags: MessageFlags.Ephemeral });
     return;
   }
   if (interaction.guildId && !interaction._confirmed && interaction.isChatInputCommand()) {
@@ -3269,19 +2880,19 @@ async function handleInteraction(interaction) {
     const customId = interaction.customId ?? "";
     const moduleStates = moduleStatesOf(interaction.guildId);
     if (moduleStates?.afk === false && matchesModuleCustomId(customId, AFK_MODULE_CUSTOM_IDS, AFK_MODULE_CUSTOM_ID_PREFIXES)) {
-      await replyModuleDisabled(interaction, T("AFK-лист"));
+      await replyModuleDisabled(interaction, "AFK-лист");
       return;
     }
     if (moduleStates?.tickets === false && matchesModuleCustomId(customId, TICKETS_MODULE_CUSTOM_IDS, TICKETS_MODULE_CUSTOM_ID_PREFIXES)) {
-      await replyModuleDisabled(interaction, T("Обращения"));
+      await replyModuleDisabled(interaction, "Обращения");
       return;
     }
     if (moduleStates?.warnings === false && matchesModuleCustomId(customId, WARNINGS_MODULE_CUSTOM_IDS, WARNINGS_MODULE_CUSTOM_ID_PREFIXES)) {
-      await replyModuleDisabled(interaction, T("Варны"));
+      await replyModuleDisabled(interaction, "Варны");
       return;
     }
     if (moduleStates?.ranks === false && matchesModuleCustomId(customId, RANKS_MODULE_CUSTOM_IDS, RANKS_MODULE_CUSTOM_ID_PREFIXES)) {
-      await replyModuleDisabled(interaction, T("Ранги"));
+      await replyModuleDisabled(interaction, "Ранги");
       return;
     }
   }
@@ -3307,7 +2918,7 @@ async function handleInteraction(interaction) {
     const pending = pendingConfirmations.get(id);
     if (!pending || pending.ownerId !== interaction.user.id || pending.expiresAt < Date.now()) {
       pendingConfirmations.delete(id);
-      await interaction.update({ content: noticeMessage(T("Время подтверждения истекло.")), components: [] }).catch(() => null);
+      await interaction.update({ content: "Время подтверждения истекло.", components: [] }).catch(() => null);
       return;
     }
     pendingConfirmations.delete(id);
@@ -3316,7 +2927,7 @@ async function handleInteraction(interaction) {
     } catch (error) {
       console.error("Confirmed interaction processing failed:", error);
       await interaction.editReply({
-        content: errorMessage(T("Не удалось выполнить действие из-за внутренней ошибки. Попробуйте ещё раз.")),
+        content: "Не удалось выполнить действие из-за внутренней ошибки. Попробуйте ещё раз.",
         components: []
       }).catch(() => null);
     }
@@ -3331,20 +2942,20 @@ async function handleInteraction(interaction) {
   // "Вызвать на обзвон" in an application thread.
   if (interaction.isButton() && interaction.customId.startsWith("application:call:")) {
     if (!isApplicationReviewer(interaction.member)) {
-      await interaction.reply({ content: noticeMessage(T("Вызывать на обзвон может только тот, кто рассматривает заявки.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Вызывать на обзвон может только тот, кто рассматривает заявки.", flags: MessageFlags.Ephemeral });
       return;
     }
     const entry = findApplicationByUid(interaction.customId.slice("application:call:".length));
     if (!entry || entry[1].channelId !== interaction.channelId || ["accepted", "rejected", "closed"].includes(entry[1].status)) {
-      await interaction.reply({ content: errorMessage(T("Заявка не найдена или уже закрыта.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Заявка не найдена или уже закрыта.", flags: MessageFlags.Ephemeral });
       return;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
       const { dmSent } = await features.callToInterview(interaction.guild, entry[1], interaction.user.id, interaction.channel);
-      await interaction.editReply({ content: successMessage(dmSent ? T("Кандидат вызван на обзвон: уведомление отправлено в ветку и в ЛС.") : T("Кандидат вызван на обзвон в ветке (ЛС у него закрыты).")) });
+      await interaction.editReply({ content: dmSent ? "Кандидат вызван на обзвон: уведомление отправлено в ветку и в ЛС." : "Кандидат вызван на обзвон в ветке (ЛС у него закрыты)." });
     } catch (error) {
-      await interaction.editReply({ content: errorMessage(error.message) });
+      await interaction.editReply({ content: error.message });
     }
     return;
   }
@@ -3354,7 +2965,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId === "afk_panel:list") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const panel = buildGameAfkPanel(interaction.guildId, await getActiveGameAfkSessions(interaction.guildId));
-    const embed = EmbedBuilder.from(panel.embeds[0]).setTitle(T("Список AFK")).setDescription(null);
+    const embed = EmbedBuilder.from(panel.embeds[0]).setTitle("Список AFK").setDescription(null);
     await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     return;
   }
@@ -3362,7 +2973,7 @@ async function handleInteraction(interaction) {
     const current = await getGameAfkSessionQuick(interaction.guildId, interaction.user.id);
     if (current !== AFK_LOOKUP_TIMEOUT && current && Date.parse(current.expiresAt) > Date.now()) {
       await interaction.reply({
-        content: noticeMessage(T("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)])),
+        content: formatText("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)]),
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3375,14 +2986,14 @@ async function handleInteraction(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const session = await removeGameAfkSession(interaction.guildId, interaction.user.id);
     if (!session) {
-      await interaction.editReply({ content: noticeMessage(T("Вы сейчас не находитесь в AFK.")) });
+      await interaction.editReply({ content: "Вы сейчас не находитесь в AFK." });
       return;
     }
-    await interaction.editReply({ content: successMessage(T("Вы вернулись из AFK.")) });
+    await interaction.editReply({ content: "Вы вернулись из AFK." });
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(0x27ae60)
-      .setTitle(T("Пользователь вернулся из AFK"))
-      .setDescription(msg(interaction.guildId, "afk.return.adminlog", {
+      .setTitle("Пользователь вернулся из AFK")
+      .setDescription(msg("afk.return.adminlog", {
         userMention: `<@${interaction.user.id}>`,
         reason: String(session.reason).slice(0, 1024),
         startedAt: gameAfkTimestamp(session.startedAt, "F"),
@@ -3396,26 +3007,26 @@ async function handleInteraction(interaction) {
     const hours = Number(interaction.fields.getTextInputValue("duration").trim().replace(",", "."));
     const maxHours = getGuildConfig(interaction.guildId).afkMaxHours;
     if (!Number.isFinite(hours) || hours <= 0 || hours > maxHours) {
-      await interaction.editReply({ content: errorMessage(T("Укажите длительность больше 0 и не более {0} ч., например: 1 или 0,5.", [maxHours])) });
+      await interaction.editReply({ content: formatText("Укажите длительность больше 0 и не более {0} ч., например: 1 или 0,5.", [maxHours]) });
       return;
     }
     const current = await getGameAfkSession(interaction.guildId, interaction.user.id);
     if (current && Date.parse(current.expiresAt) > Date.now()) {
-      await interaction.editReply({ content: noticeMessage(T("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)])) });
+      await interaction.editReply({ content: formatText("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)]) });
       return;
     }
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + hours * 60 * 60 * 1000);
     await saveGameAfkSession({ guildId: interaction.guildId, userId: interaction.user.id, reason, startedAt, expiresAt });
-    await interaction.editReply({ content: successMessage(T("Вы ушли в AFK и вернётесь {0}.", [gameAfkTimestamp(expiresAt.toISOString())])) });
+    await interaction.editReply({ content: formatText("Вы ушли в AFK и вернётесь {0}.", [gameAfkTimestamp(expiresAt.toISOString())]) });
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(0x2f80ed)
-      .setTitle(T("Пользователь ушёл в AFK"))
-      .setDescription(msg(interaction.guildId, "afk.start.adminlog", {
+      .setTitle("Пользователь ушёл в AFK")
+      .setDescription(msg("afk.start.adminlog", {
         userMention: `<@${interaction.user.id}>`,
         expiresAt: gameAfkTimestamp(expiresAt.toISOString(), "F"),
         reason: reason.slice(0, 1024),
-        durationLabel: T("{0} ч.", [hours])
+        durationLabel: formatText("{0} ч.", [hours])
       })));
     return;
   }
@@ -3427,7 +3038,7 @@ async function handleInteraction(interaction) {
         void removeGameAfkSession(interaction.guildId, interaction.user.id);
       }
       await interaction.reply({
-        content: noticeMessage(T("Вы сейчас не находитесь в AFK.")),
+        content: "Вы сейчас не находитесь в AFK.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3454,7 +3065,7 @@ async function handleInteraction(interaction) {
     const current = await getGameAfkSessionQuick(interaction.guildId, interaction.user.id);
     if (current !== AFK_LOOKUP_TIMEOUT && current && Date.parse(current.expiresAt) > Date.now()) {
       await interaction.reply({
-        content: noticeMessage(T("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)])),
+        content: formatText("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)]),
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3468,15 +3079,15 @@ async function handleInteraction(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const session = await removeGameAfkSession(interaction.guildId, interaction.user.id);
     if (!session) {
-      await interaction.editReply({ content: noticeMessage(T("Вы сейчас не находитесь в AFK.")) });
+      await interaction.editReply({ content: "Вы сейчас не находитесь в AFK." });
       return;
     }
     const activeSessions = await getActiveGameAfkSessions(interaction.guildId);
     await interaction.editReply(buildGameAfkPanel(interaction.guildId, activeSessions));
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(0x27ae60)
-      .setTitle(T("Пользователь вернулся из AFK"))
-      .setDescription(msg(interaction.guildId, "afk.return.adminlog", {
+      .setTitle("Пользователь вернулся из AFK")
+      .setDescription(msg("afk.return.adminlog", {
         userMention: `<@${interaction.user.id}>`,
         reason: String(session.reason).slice(0, 1024),
         startedAt: gameAfkTimestamp(session.startedAt, "F"),
@@ -3492,14 +3103,14 @@ async function handleInteraction(interaction) {
     const maxHours = getGuildConfig(interaction.guildId).afkMaxHours;
     if (!Number.isFinite(hours) || hours <= 0 || hours > maxHours) {
       await interaction.editReply({
-        content: errorMessage(T("Укажите длительность больше 0 и не более {0} ч., например: 1 или 0,5.", [maxHours]))
+        content: formatText("Укажите длительность больше 0 и не более {0} ч., например: 1 или 0,5.", [maxHours])
       });
       return;
     }
     const current = await getGameAfkSession(interaction.guildId, interaction.user.id);
     if (current && Date.parse(current.expiresAt) > Date.now()) {
       await interaction.editReply({
-        content: noticeMessage(T("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)]))
+        content: formatText("Вы уже находитесь в AFK и вернётесь {0}.", [gameAfkTimestamp(current.expiresAt)])
       });
       return;
     }
@@ -3516,12 +3127,12 @@ async function handleInteraction(interaction) {
     await interaction.editReply(buildGameAfkPanel(interaction.guildId, activeSessions));
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(0x2f80ed)
-      .setTitle(T("Пользователь ушёл в AFK"))
-      .setDescription(msg(interaction.guildId, "afk.start.adminlog", {
+      .setTitle("Пользователь ушёл в AFK")
+      .setDescription(msg("afk.start.adminlog", {
         userMention: `<@${interaction.user.id}>`,
         expiresAt: gameAfkTimestamp(expiresAt.toISOString(), "F"),
         reason: reason.slice(0, 1024),
-        durationLabel: T("{0} ч.", [hours])
+        durationLabel: formatText("{0} ч.", [hours])
       })));
     return;
   }
@@ -3533,16 +3144,14 @@ async function handleInteraction(interaction) {
       const roundTrip = Date.now() - interaction.createdTimestamp;
       const wsPing = Math.round(interaction.client.ws.ping);
       await interaction.reply({
-        content: successMessage(
-          T("Понг! Задержка ответа: **{0} мс**, WebSocket: **{1} мс**.", [roundTrip, wsPing >= 0 ? wsPing : "—"])
-        ),
+        content: formatText("Понг! Задержка ответа: **{0} мс**, WebSocket: **{1} мс**.", [roundTrip, wsPing >= 0 ? wsPing : "—"]),
         flags: MessageFlags.Ephemeral
       });
       return;
     }
 
     if (commandName === "move" && !memberCan(interaction.member, "moderation")) {
-      await interaction.reply({ content: noticeMessage(T("Эта команда доступна только администрации сервера.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Эта команда доступна только администрации сервера.", flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -3552,7 +3161,7 @@ async function handleInteraction(interaction) {
 
       if (source.type !== ChannelType.GuildVoice || destination.type !== ChannelType.GuildVoice) {
         await interaction.reply({
-          content: errorMessage(T("Нужно выбрать два обычных голосовых канала.")),
+          content: "Нужно выбрать два обычных голосовых канала.",
           flags: MessageFlags.Ephemeral
         });
         return;
@@ -3560,7 +3169,7 @@ async function handleInteraction(interaction) {
 
       if (source.id === destination.id) {
         await interaction.reply({
-          content: errorMessage(T("Исходный и целевой каналы должны отличаться.")),
+          content: "Исходный и целевой каналы должны отличаться.",
           flags: MessageFlags.Ephemeral
         });
         return;
@@ -3572,7 +3181,7 @@ async function handleInteraction(interaction) {
         !botMember.permissionsIn(destination).has(PermissionFlagsBits.Connect)
       ) {
         await interaction.reply({
-          content: errorMessage(T("У бота недостаточно прав для перемещения участников между этими каналами.")),
+          content: "У бота недостаточно прав для перемещения участников между этими каналами.",
           flags: MessageFlags.Ephemeral
         });
         return;
@@ -3580,7 +3189,7 @@ async function handleInteraction(interaction) {
 
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await interaction.editReply({
-        content: loadingMessage(T("Пожалуйста, подождите, участники перемещаются..."))
+        content: "Пожалуйста, подождите, участники перемещаются..."
       });
       const members = [...source.members.values()];
       let moved = 0;
@@ -3599,23 +3208,23 @@ async function handleInteraction(interaction) {
       }
 
       const result = [
-        T("Перемещено из {0} в {1}: **{2}/{3}**.", [source, destination, moved, members.length])
+        formatText("Перемещено из {0} в {1}: **{2}/{3}**.", [source, destination, moved, members.length])
       ];
       if (failed.length) {
-        result.push(T("Не удалось переместить: {0}.", [failed.map((id) => `<@${id}>`).join(", ")]));
+        result.push(formatText("Не удалось переместить: {0}.", [failed.map((id) => `<@${id}>`).join(", ")]));
       }
       await sendLog(
         interaction.guild,
         new EmbedBuilder()
           .setColor(0x2f80ed)
-          .setTitle(T("Перемещение голосового канала"))
-          .setDescription(T("<@{0}> переместил участников из {1} в {2}.", [interaction.user.id, source, destination]))
+          .setTitle("Перемещение голосового канала")
+          .setDescription(formatText("<@{0}> переместил участников из {1} в {2}.", [interaction.user.id, source, destination]))
           .addFields(
-            { name: T("Результат"), value: `${moved}/${members.length}`, inline: true },
-            { name: T("Не перемещены"), value: failed.length ? failed.map((id) => `<@${id}>`).join(", ").slice(0, 1024) : T("Нет") }
+            { name: "Результат", value: `${moved}/${members.length}`, inline: true },
+            { name: "Не перемещены", value: failed.length ? failed.map((id) => `<@${id}>`).join(", ").slice(0, 1024) : "Нет" }
           )
       );
-      await interaction.editReply({ content: successMessage(result.join("\n")) });
+      await interaction.editReply({ content: result.join("\n") });
       return;
     }
 
@@ -3625,7 +3234,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId.startsWith("profile:")) {
     const [, action, ownerId, targetId, rawPage] = interaction.customId.split(":");
     if (interaction.user.id !== ownerId) {
-      await interaction.reply({ content: noticeMessage(T("Эти кнопки принадлежат автору команды.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Эти кнопки принадлежат автору команды.", flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -3640,7 +3249,7 @@ async function handleInteraction(interaction) {
     if (action === "notify") {
       if (ownerId !== targetId) {
         await interaction.editReply(embedToComponentPayload(
-          new EmbedBuilder().setDescription(noticeMessage(T("Настройку уведомлений может менять только владелец профиля.")))
+          new EmbedBuilder().setDescription("Настройку уведомлений может менять только владелец профиля.")
         ));
         return;
       }
@@ -3651,8 +3260,8 @@ async function handleInteraction(interaction) {
         interaction.guild,
         new EmbedBuilder()
           .setColor(updatedRecord.dmNotifications ? 0x27ae60 : 0xeb5757)
-          .setTitle(T("Личные уведомления изменены"))
-          .setDescription(T("<@{0}> **{1}** уведомления бота.", [targetId, updatedRecord.dmNotifications ? T("включил") : T("выключил")]))
+          .setTitle("Личные уведомления изменены")
+          .setDescription(formatText("<@{0}> **{1}** уведомления бота.", [targetId, updatedRecord.dmNotifications ? "включил" : "выключил"]))
       );
     }
 
@@ -3679,7 +3288,7 @@ async function handleInteraction(interaction) {
     const denial = supportTypeDenial(type, interaction.member);
     if (denial) {
       await interaction.reply({
-        content: noticeMessage(`${T("Этот тип заявки вам сейчас недоступен.")} ${denial}`),
+        content: `${"Этот тип заявки вам сейчас недоступен."} ${denial}`,
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3693,7 +3302,7 @@ async function handleInteraction(interaction) {
     const type = findSupportType(interaction.guildId, interaction.values[0]);
     if (!isSupportTypeAvailable(type, interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Этот тип заявки вам сейчас недоступен.")),
+        content: "Этот тип заявки вам сейчас недоступен.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3745,7 +3354,7 @@ async function handleInteraction(interaction) {
 
   if (interaction.isStringSelectMenu() && interaction.customId === "recruitment:pick") {
     if (!memberCan(interaction.member, "applications.review")) {
-      await interaction.reply({ content: noticeMessage(T("Это действие доступно только администрации сервера.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Это действие доступно только администрации сервера.", flags: MessageFlags.Ephemeral });
       return;
     }
     const payload = await buildRecruitmentPayload(interaction.guildId, interaction.values[0]);
@@ -3757,7 +3366,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId.startsWith("recruitment:set:")) {
     if (!memberCan(interaction.member, "applications.review")) {
       await interaction.reply({
-        content: noticeMessage(T("Эту настройку может менять только администрация сервера.")),
+        content: "Эту настройку может менять только администрация сервера.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3767,13 +3376,13 @@ async function handleInteraction(interaction) {
     let name;
     let alreadySet;
     if (target === "family") {
-      name = T("семью");
+      name = "семью";
       alreadySet = isFamilyRecruitmentOpen(interaction.guildId) === open;
       if (!alreadySet) await updateGuildConfig(interaction.guildId, { recruitmentOpen: open });
     } else {
       const department = await getDepartmentById(interaction.guildId, target);
       if (!department) {
-        await interaction.update({ content: errorMessage(T("Отдел не найден - возможно, его уже удалили.")), embeds: [], components: [] });
+        await interaction.update({ content: "Отдел не найден - возможно, его уже удалили.", embeds: [], components: [] });
         return;
       }
       name = department.name;
@@ -3785,7 +3394,7 @@ async function handleInteraction(interaction) {
     if (alreadySet) {
       await interaction.update(payload);
       await interaction.followUp({
-        content: noticeMessage(T("Набор в {0} уже {1}.", [name, open ? T("открыт") : T("закрыт")])),
+        content: formatText("Набор в {0} уже {1}.", [name, open ? "открыт" : "закрыт"]),
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3794,10 +3403,10 @@ async function handleInteraction(interaction) {
     await refreshApplicationPanel(interaction.guild).catch(() => null);
     await sendLog(interaction.guild, new EmbedBuilder()
       .setColor(open ? 0x27ae60 : 0xeb5757)
-      .setTitle(T("Набор {0}", [open ? T("открыт") : T("закрыт")]))
-      .setDescription(T("<@{0}> изменил статус набора в **{1}**.", [interaction.user.id, name])));
+      .setTitle(formatText("Набор {0}", [open ? "открыт" : "закрыт"]))
+      .setDescription(formatText("<@{0}> изменил статус набора в **{1}**.", [interaction.user.id, name])));
     await interaction.followUp({
-      content: successMessage(T("Набор в {0} **{1}**!", [name, open ? T("открыт") : T("закрыт")])),
+      content: formatText("Набор в {0} **{1}**!", [name, open ? "открыт" : "закрыт"]),
       flags: MessageFlags.Ephemeral
     });
     return;
@@ -3806,7 +3415,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId.startsWith("support:close:")) {
     if (!memberCan(interaction.member, "tickets.manage")) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может обрабатывать обращения.")),
+        content: "Только ответственная администрация может обрабатывать обращения.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3817,25 +3426,25 @@ async function handleInteraction(interaction) {
       ([, ticket]) => ticket.uid === uid && ticket.channelId === interaction.channelId
     );
     if (!entry) {
-      await interaction.reply({ content: errorMessage(T("Обращение не найдено.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение не найдено.", flags: MessageFlags.Ephemeral });
       return;
     }
     const [ticketKey, ticket] = entry;
     if (ticket.status === "closed") {
-      await interaction.reply({ content: noticeMessage(T("Обращение уже закрыто.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение уже закрыто.", flags: MessageFlags.Ephemeral });
       return;
     }
     if (ticket.requestType === "rank_change") {
       const member = interaction.guild.members.cache.get(ticket.userId)
         ?? await interaction.guild.members.fetch(ticket.userId).catch(() => null);
       if (!member) {
-        await interaction.reply({ content: errorMessage(T("Участник не найден на сервере.")), flags: MessageFlags.Ephemeral });
+        await interaction.reply({ content: "Участник не найден на сервере.", flags: MessageFlags.Ephemeral });
         return;
       }
       const oldRank = getRankFromMemberRoles(member);
       const unavailable = rankChangeUnavailableReason(interaction.guildId, oldRank);
       if (unavailable) {
-        await interaction.reply({ content: errorMessage(unavailable), flags: MessageFlags.Ephemeral });
+        await interaction.reply({ content: unavailable, flags: MessageFlags.Ephemeral });
         return;
       }
       await interaction.showModal(buildRankChangeCloseModal(interaction.guildId, uid));
@@ -3848,13 +3457,13 @@ async function handleInteraction(interaction) {
     }
 
     if (!lockTicketAction(ticketKey)) {
-      await interaction.reply({ content: noticeMessage(T("Этим уже занимается другой администратор, подождите.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Этим уже занимается другой администратор, подождите.", flags: MessageFlags.Ephemeral });
       return;
     }
     await interaction.deferUpdate();
     await finalizeSupportTicketClose(interaction, ticketKey, ticket, tickets);
     await interaction.editReply({
-      content: successMessage(msg(interaction.guildId, "ticket.close.reply", { uid: ticket.uid }))
+      content: msg("ticket.close.reply", { uid: ticket.uid })
     });
     return;
   }
@@ -3862,7 +3471,7 @@ async function handleInteraction(interaction) {
   if (interaction.isModalSubmit() && interaction.customId.startsWith("support:warn-close:")) {
     if (!memberCan(interaction.member, "warns.manage")) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может обрабатывать обращения.")),
+        content: "Только ответственная администрация может обрабатывать обращения.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3873,16 +3482,16 @@ async function handleInteraction(interaction) {
       ([, ticket]) => ticket.uid === uid && ticket.channelId === interaction.channelId
     );
     if (!entry) {
-      await interaction.reply({ content: errorMessage(T("Обращение не найдено.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение не найдено.", flags: MessageFlags.Ephemeral });
       return;
     }
     const [ticketKey, ticket] = entry;
     if (ticket.status === "closed") {
-      await interaction.reply({ content: noticeMessage(T("Обращение уже закрыто.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение уже закрыто.", flags: MessageFlags.Ephemeral });
       return;
     }
     if (!lockTicketAction(ticketKey)) {
-      await interaction.reply({ content: noticeMessage(T("Этим уже занимается другой администратор, подождите.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Этим уже занимается другой администратор, подождите.", flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -3896,7 +3505,7 @@ async function handleInteraction(interaction) {
         ?? await interaction.guild.members.fetch(ticket.userId).catch(() => null);
       if (!member) {
         releaseTicketAction(ticketKey);
-        await interaction.editReply({ content: errorMessage(T("Участник не найден на сервере.")) });
+        await interaction.editReply({ content: "Участник не найден на сервере." });
         return;
       }
       await syncWarningsFromMemberRoles(member);
@@ -3905,7 +3514,7 @@ async function handleInteraction(interaction) {
       const removed = warnings[member.id].active.pop();
       if (!removed) {
         releaseTicketAction(ticketKey);
-        await interaction.editReply({ content: errorMessage(T("У участника нет активных предупреждений.")) });
+        await interaction.editReply({ content: "У участника нет активных предупреждений." });
         return;
       }
       await saveWarnings(member.guild.id, warnings, [member.id]);
@@ -3917,14 +3526,14 @@ async function handleInteraction(interaction) {
         guildId: member.guild.id
       });
       await syncWarnRoles(member, warnings[member.id].active.length);
-      sideEffectNote = msg(interaction.guildId, "ticket.sideEffect.warnRemoved", { remaining: warnings[member.id].active.length });
+      sideEffectNote = msg("ticket.sideEffect.warnRemoved", { remaining: warnings[member.id].active.length });
     } else {
-      sideEffectNote = msg(interaction.guildId, "ticket.sideEffect.warnNotRemoved");
+      sideEffectNote = msg("ticket.sideEffect.warnNotRemoved");
     }
 
     await finalizeSupportTicketClose(interaction, ticketKey, ticket, tickets, sideEffectNote);
     await interaction.editReply({
-      content: successMessage(msg(interaction.guildId, "ticket.close.reply", { uid: ticket.uid }))
+      content: msg("ticket.close.reply", { uid: ticket.uid })
     });
     return;
   }
@@ -3932,7 +3541,7 @@ async function handleInteraction(interaction) {
   if (interaction.isModalSubmit() && interaction.customId.startsWith("support:rank-change-close:")) {
     if (!memberCan(interaction.member, "ranks.manage")) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может обрабатывать обращения.")),
+        content: "Только ответственная администрация может обрабатывать обращения.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -3943,16 +3552,16 @@ async function handleInteraction(interaction) {
       ([, ticket]) => ticket.uid === uid && ticket.channelId === interaction.channelId
     );
     if (!entry) {
-      await interaction.reply({ content: errorMessage(T("Обращение не найдено.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение не найдено.", flags: MessageFlags.Ephemeral });
       return;
     }
     const [ticketKey, ticket] = entry;
     if (ticket.status === "closed") {
-      await interaction.reply({ content: noticeMessage(T("Обращение уже закрыто.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Обращение уже закрыто.", flags: MessageFlags.Ephemeral });
       return;
     }
     if (!lockTicketAction(ticketKey)) {
-      await interaction.reply({ content: noticeMessage(T("Этим уже занимается другой администратор, подождите.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Этим уже занимается другой администратор, подождите.", flags: MessageFlags.Ephemeral });
       return;
     }
 
@@ -3964,7 +3573,7 @@ async function handleInteraction(interaction) {
       ?? await interaction.guild.members.fetch(ticket.userId).catch(() => null);
     if (!member) {
       releaseTicketAction(ticketKey);
-      await interaction.editReply({ content: errorMessage(T("Участник не найден на сервере.")) });
+      await interaction.editReply({ content: "Участник не найден на сервере." });
       return;
     }
 
@@ -3974,7 +3583,7 @@ async function handleInteraction(interaction) {
       const unavailable = rankChangeUnavailableReason(interaction.guildId, oldRank);
       if (unavailable) {
         releaseTicketAction(ticketKey);
-        await interaction.editReply({ content: errorMessage(unavailable) });
+        await interaction.editReply({ content: unavailable });
         return;
       }
       const newRank = nextRankFor(interaction.guildId, oldRank);
@@ -3987,25 +3596,25 @@ async function handleInteraction(interaction) {
           reason: `Заявка на изменение ранга ${ticket.uid}`,
           guildId: member.guild.id
         });
-        sideEffectNote = msg(interaction.guildId, "ticket.sideEffect.rankChanged", { oldRank, newRank });
+        sideEffectNote = msg("ticket.sideEffect.rankChanged", { oldRank, newRank });
       } catch (error) {
         releaseTicketAction(ticketKey);
-        await interaction.editReply({ content: errorMessage(T("Не удалось изменить ранг: {0}", [error.message])) });
+        await interaction.editReply({ content: formatText("Не удалось изменить ранг: {0}", [error.message]) });
         return;
       }
     } else {
-      sideEffectNote = msg(interaction.guildId, "ticket.sideEffect.rankNotChanged");
+      sideEffectNote = msg("ticket.sideEffect.rankNotChanged");
     }
 
     await finalizeSupportTicketClose(interaction, ticketKey, ticket, tickets, sideEffectNote);
     await interaction.editReply({
-      content: successMessage(msg(interaction.guildId, "ticket.close.reply", { uid: ticket.uid }))
+      content: msg("ticket.close.reply", { uid: ticket.uid })
     });
     return;
   }
 
   if (interaction.isButton() && interaction.customId === "application:info") {
-    await interaction.reply({ content: msg(interaction.guildId, "application.info.ephemeral"), flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: msg("application.info.ephemeral"), flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -4023,7 +3632,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId.startsWith("application:accept:")) {
     if (!isApplicationReviewer(interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может принимать заявки.")),
+        content: "Только ответственная администрация может принимать заявки.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4036,16 +3645,16 @@ async function handleInteraction(interaction) {
     }
     const select = new StringSelectMenuBuilder()
       .setCustomId(`application:accept-rank:${uid}`)
-      .setPlaceholder(T("Выберите ранг"))
+      .setPlaceholder("Выберите ранг")
       // No pre-selected option: Discord sends nothing when the default one
       // is picked again, so the lowest rank couldn't be chosen.
       .addOptions(ranks.slice(0, 25).map((rank) => ({
         label: String(rankDisplayName(interaction.guildId, rank)).slice(0, 100),
-        description: T("Ранг {0}", [rank]),
+        description: formatText("Ранг {0}", [rank]),
         value: String(rank)
       })));
     await interaction.reply({
-      content: T("Какой ранг выдать кандидату? Заявка будет принята сразу после выбора."),
+      content: "Какой ранг выдать кандидату? Заявка будет принята сразу после выбора.",
       components: [new ActionRowBuilder().addComponents(select)],
       flags: MessageFlags.Ephemeral
     });
@@ -4055,7 +3664,7 @@ async function handleInteraction(interaction) {
   if (interaction.isStringSelectMenu() && interaction.customId.startsWith("application:accept-rank:")) {
     if (!isApplicationReviewer(interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может принимать заявки.")),
+        content: "Только ответственная администрация может принимать заявки.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4063,7 +3672,7 @@ async function handleInteraction(interaction) {
     const uid = interaction.customId.slice("application:accept-rank:".length);
     const rank = Number(interaction.values[0]);
     if (!rankOrderFor(interaction.guildId).includes(rank)) {
-      await interaction.update({ content: errorMessage(T("Этого ранга больше нет в настройках. Нажмите «Принять» ещё раз.")), components: [] });
+      await interaction.update({ content: "Этого ранга больше нет в настройках. Нажмите «Принять» ещё раз.", components: [] });
       return;
     }
     await acceptApplication(interaction, uid, rank);
@@ -4073,7 +3682,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && interaction.customId.startsWith("application:reject:")) {
     if (!isApplicationReviewer(interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может отклонять заявки.")),
+        content: "Только ответственная администрация может отклонять заявки.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4082,14 +3691,14 @@ async function handleInteraction(interaction) {
     const applicationEntry = findApplicationByUid(uid);
     if (!applicationEntry || applicationEntry[1].channelId !== interaction.channelId) {
       await interaction.reply({
-        content: errorMessage(T("Заявка не найдена или не относится к этой ветке.")),
+        content: "Заявка не найдена или не относится к этой ветке.",
         flags: MessageFlags.Ephemeral
       });
       return;
     }
     const application = applicationEntry[1];
     if (["accepted", "rejected", "closed"].includes(application.status)) {
-      await interaction.reply({ content: noticeMessage(T("Заявка уже закрыта.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Заявка уже закрыта.", flags: MessageFlags.Ephemeral });
       return;
     }
     await interaction.showModal(buildApplicationRejectionModal(uid, interaction.guildId));
@@ -4101,14 +3710,14 @@ async function handleInteraction(interaction) {
     const type = findSupportType(interaction.guildId, requestType);
     if (!type) {
       await interaction.reply({
-        content: errorMessage(T("Не удалось проверить форму. Выберите тип заявки заново.")),
+        content: "Не удалось проверить форму. Выберите тип заявки заново.",
         flags: MessageFlags.Ephemeral
       });
       return;
     }
     if (!isSupportTypeAvailable(type, interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Этот тип заявки вам сейчас недоступен.")),
+        content: "Этот тип заявки вам сейчас недоступен.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4120,7 +3729,7 @@ async function handleInteraction(interaction) {
     }));
     if (values.some(({ value, isLink }) => isLink && value && !isValidLinkUrl(value))) {
       await interaction.reply({
-        content: errorMessage(T("Не удалось проверить форму. В полях со ссылкой укажите корректную ссылку (начинается с http:// или https://).")),
+        content: "Не удалось проверить форму. В полях со ссылкой укажите корректную ссылку (начинается с http:// или https://).",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4128,7 +3737,7 @@ async function handleInteraction(interaction) {
     const details = values.filter(({ value }) => value).map(({ label, value }) => `${label}: ${value}`).join("\n");
     if (!details) {
       await interaction.reply({
-        content: errorMessage(T("Не удалось проверить форму. Заполните поля заявки.")),
+        content: "Не удалось проверить форму. Заполните поля заявки.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4140,7 +3749,7 @@ async function handleInteraction(interaction) {
   if (interaction.isModalSubmit() && interaction.customId.startsWith("application:reject-reason:")) {
     if (!isApplicationReviewer(interaction.member)) {
       await interaction.reply({
-        content: noticeMessage(T("Только ответственная администрация может отклонять заявки.")),
+        content: "Только ответственная администрация может отклонять заявки.",
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -4150,36 +3759,36 @@ async function handleInteraction(interaction) {
     const applicationEntry = findApplicationByUid(uid);
     if (!applicationEntry || applicationEntry[1].channelId !== interaction.channelId) {
       await interaction.reply({
-        content: errorMessage(T("Заявка не найдена или не относится к этой ветке.")),
+        content: "Заявка не найдена или не относится к этой ветке.",
         flags: MessageFlags.Ephemeral
       });
       return;
     }
     const [applicationKey, application] = applicationEntry;
     if (["accepted", "rejected", "closed"].includes(application.status)) {
-      await interaction.reply({ content: noticeMessage(T("Заявка уже закрыта.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Заявка уже закрыта.", flags: MessageFlags.Ephemeral });
       return;
     }
     if (!lockTicketAction(applicationKey)) {
-      await interaction.reply({ content: noticeMessage(T("Этим уже занимается другой администратор, подождите.")), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Этим уже занимается другой администратор, подождите.", flags: MessageFlags.Ephemeral });
       return;
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await interaction.editReply({
-      content: loadingMessage(T("Пожалуйста, подождите, заявка отклоняется..."))
+      content: "Пожалуйста, подождите, заявка отклоняется..."
     });
     const reason = readApplicationRejectReason(interaction);
     if (!reason) {
       releaseTicketAction(applicationKey);
-      await interaction.editReply({ content: errorMessage(T("Причина отказа не найдена - список причин изменился. Откройте форму заново.")) });
+      await interaction.editReply({ content: "Причина отказа не найдена - список причин изменился. Откройте форму заново." });
       return;
     }
     await rejectApplication(interaction.guild, interaction.channel, applicationKey, application, {
       reason,
       decidedBy: interaction.user.id
     });
-    await interaction.editReply({ content: successMessage(T("Заявка **{0}** отклонена!", [application.uid])) });
+    await interaction.editReply({ content: formatText("Заявка **{0}** отклонена!", [application.uid]) });
     return;
   }
 
@@ -4188,20 +3797,20 @@ async function handleInteraction(interaction) {
     const [, departmentIdRaw] = interaction.customId.split(":");
     const isGeneral = !departmentIdRaw || departmentIdRaw === "general";
     if (isGeneral && !isFamilyRecruitmentOpen(interaction.guildId)) {
-      await interaction.editReply({ content: noticeMessage(T("Набор в семью сейчас закрыт.")) });
+      await interaction.editReply({ content: "Набор в семью сейчас закрыт." });
       return;
     }
-    let departmentName = T("семью");
+    let departmentName = "семью";
     let department = null;
     if (!isGeneral) {
       department = await getDepartmentById(interaction.guildId, departmentIdRaw);
       if (!department) {
-        await interaction.editReply({ content: errorMessage(T("Не удалось определить выбранный состав.")) });
+        await interaction.editReply({ content: "Не удалось определить выбранный состав." });
         return;
       }
       if (!department.recruitmentOpen) {
         await interaction.editReply({
-          content: noticeMessage(T("Набор в {0} уже закрыт.", [department.name]))
+          content: formatText("Набор в {0} уже закрыт.", [department.name])
         });
         return;
       }
@@ -4211,7 +3820,7 @@ async function handleInteraction(interaction) {
     const rank = await getRankFromUser(interaction.guild, interaction.user.id);
     if (rank) {
       await interaction.editReply({
-        content: noticeMessage(T("Подать заявку на вступление можно только участникам без роли в семье."))
+        content: "Подать заявку на вступление можно только участникам без роли в семье."
       });
       return;
     }
@@ -4219,7 +3828,7 @@ async function handleInteraction(interaction) {
     const applications = getApplications();
     const existingApplication = getLatestApplicationForUser(interaction.guildId, interaction.user.id, applications);
     if (existingApplication && !["accepted", "rejected", "closed"].includes(existingApplication.status)) {
-      await interaction.editReply({ content: noticeMessage(T("У вас уже есть активная заявка на вступление.")) });
+      await interaction.editReply({ content: "У вас уже есть активная заявка на вступление." });
       return;
     }
     if (existingApplication?.status === "rejected") {
@@ -4227,7 +3836,7 @@ async function handleInteraction(interaction) {
       const retryAt = rejectedAt + applicationRetryCooldownMs(interaction.guildId);
       if (Number.isFinite(rejectedAt) && Date.now() < retryAt) {
         await interaction.editReply({
-          content: noticeMessage(T("После отклонения заявки новую можно подать {0}.", [discordTimestampFromMs(retryAt)]))
+          content: formatText("После отклонения заявки новую можно подать {0}.", [discordTimestampFromMs(retryAt)])
         });
         return;
       }
@@ -4241,7 +3850,7 @@ async function handleInteraction(interaction) {
     }));
 
     await interaction.editReply({
-      content: loadingMessage(T("Пожалуйста, подождите, ваша заявка создаётся..."))
+      content: "Пожалуйста, подождите, ваша заявка создаётся..."
     });
 
     const uid = createTicketUid("A", applications, getSupportTickets());
@@ -4270,17 +3879,17 @@ async function handleInteraction(interaction) {
 
     await addTicketThreadMembers(channel, [interaction.user.id]);
     await interaction.editReply({
-      content: successMessage(msg(interaction.guildId, "application.submitted.channel.notice", { channel: String(channel) }))
+      content: msg("application.submitted.channel.notice", { channel: String(channel) })
     });
     await dmUserEmbed(
       interaction.user,
       buildApplicationDmEmbed(
         application,
-        T("Заявка создана"),
-        msg(interaction.guildId, "application.submitted.dm", { guildName: interaction.guild.name }),
+        "Заявка создана",
+        msg("application.submitted.dm", { guildName: interaction.guild.name }),
         0x56ccf2,
         [
-          { name: T("Статус"), value: applicationStatusLabel(application.status), inline: true }
+          { name: "Статус", value: applicationStatusLabel(application.status), inline: true }
         ]
       )
     );
@@ -4294,11 +3903,11 @@ async function handleInteraction(interaction) {
       : null;
     if (applicationsChannel?.isTextBased() && applicationsChannel.id !== channel.id) {
       const announcement = await applicationsChannel.send(
-        noticeMessage(msg(interaction.guildId, "application.submitted.announcement", {
+        msg("application.submitted.announcement", {
           departmentName: application.departmentName,
           uid,
           channel: String(channel)
-        }))
+        })
       );
       const latestApplications = getApplications();
       if (latestApplications[applicationKey]?.channelId === channel.id) {
@@ -4310,16 +3919,16 @@ async function handleInteraction(interaction) {
 
     // Same reasoning as buildApplicationMessagePayload's departmentLine -
     // "семью" is the no-department default, not a real department.
-    const departmentLine = isGeneral ? "" : T("Отдел: **{0}**\n", [application.departmentName]);
+    const departmentLine = isGeneral ? "" : formatText("Отдел: **{0}**\n", [application.departmentName]);
     const extraField = application.customAnswers?.length
       ? `${application.customAnswers[0].label}: ${String(application.customAnswers[0].value).slice(0, 1024)}`
-      : T("OOC возраст: {0}", [String(application.oocAge).slice(0, 1024)]);
+      : formatText("OOC возраст: {0}", [String(application.oocAge).slice(0, 1024)]);
     await sendLog(
       interaction.guild,
       new EmbedBuilder()
         .setColor(0x56ccf2)
-        .setTitle(T("Заявка на вступление | {0}", [uid]))
-        .setDescription(msg(interaction.guildId, "application.submitted.adminlog", {
+        .setTitle(formatText("Заявка на вступление | {0}", [uid]))
+        .setDescription(msg("application.submitted.adminlog", {
           applicantMention: `<@${interaction.user.id}>`,
           guildName: interaction.guild.name,
           uid,
@@ -4334,11 +3943,11 @@ async function handleInteraction(interaction) {
 }
 
 client.on(Events.InteractionCreate, (interaction) => {
-  runWithGuild(interaction.guildId, () => handleInteraction(interaction)).catch((error) => runWithGuild(interaction.guildId, async () => {
+  handleInteraction(interaction).catch(async (error) => {
     console.error("Interaction processing failed:", error);
     if (!interaction.isRepliable()) return;
 
-    const content = errorMessage(T("Не удалось выполнить действие из-за внутренней ошибки. Попробуйте ещё раз."));
+    const content = "Не удалось выполнить действие из-за внутренней ошибки. Попробуйте ещё раз.";
     if (interaction.deferred) {
       if (interaction.message?.flags?.has(MessageFlags.IsComponentsV2)) {
         await interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => null);
@@ -4352,7 +3961,7 @@ client.on(Events.InteractionCreate, (interaction) => {
       return;
     }
     await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => null);
-  }));
+  });
 });
 
 const { DISCORD_TOKEN } = process.env;
@@ -4363,11 +3972,19 @@ if (!DISCORD_TOKEN) {
 async function startBot() {
   await initStorage();
   features.setupFeatures({
-    systemColor, applicationEmoji, isAdministration, sendLog, rankDisplayName, getRankFromMemberRoles,
-    activeWarnCount, buildProfileHistory, noticeMessage, successMessage, errorMessage,
-    removeWarn: removeWarnViaApi
+    systemColor, isAdministration, sendLog, rankDisplayName, getRankFromMemberRoles,
+    activeWarnCount, buildProfileHistory,
+    removeWarn: removeWarnFromCabinet
   });
-  startHealthServer(client);
+  const port = Number(process.env.PORT ?? 8080);
+  createServer((request, response) => {
+    if (request.url !== "/") {
+      response.writeHead(404).end();
+      return;
+    }
+    const ready = client.isReady();
+    response.writeHead(ready ? 200 : 503).end(ready ? "OK" : "NOT READY");
+  }).listen(port, () => console.log(`Health check listening on :${port}`));
   console.log("Discord: logging in...");
   await client.login(DISCORD_TOKEN);
   console.log("Discord: login finished.");

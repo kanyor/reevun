@@ -1,5 +1,4 @@
 // Default text for the bot’s announcements, replies and direct messages.
-const { translateFor } = require("./i18n");
 
 const MESSAGE_TEMPLATE_REGISTRY = {
   // ---- Applications -----------------------------------------------------
@@ -104,52 +103,22 @@ const MESSAGE_TEMPLATE_REGISTRY = {
   "warn.issued.dm": {
     defaultContent: "Причина: {reason}\nВсего варнов: {count}/3\nАдминистратор: {issuedByLabel}",
   },
-  "warn.automod.dm": {
-    defaultContent: "Причина: {reason}\nВсего варнов: {count}/3",
-  },
-  "warn.viaApi.adminlog": {
-    defaultContent: "{memberMention} — **{count}/3**\nПричина: {reason}\nАдминистратор: {adminMention}",
-  },
   "warn.bulkAdd.adminlog": {
     defaultContent: "{entriesList}\nПричина: {reason}\nАдминистратор: {moderatorMention}",
   },
   "warn.bulkRemove.adminlog": {
     defaultContent: "{entriesList}\nПричина: {reason}\nАдминистратор: {moderatorMention}",
   },
-  "automod.violation.dm": {
-    defaultContent: "Ваше сообщение на сервере **{guildName}** было {actionLabel} автомодерацией.\nПричина: {description}",
-  },
-  "automod.violation.adminlog": {
-    defaultContent: "{authorMention} в {channel}\n{description}\nНаказание: {punishment}",
-  },
-  "mute.applied.dm": {
-    defaultContent: "Причина: {reason}\nДлительность: {minutes} мин.\nАдминистратор: {adminMention}",
-  },
-  "mute.applied.adminlog": {
-    defaultContent: "{adminMention} замьютил {targetMention} на {minutes} мин.\nПричина: {reason}",
-  },
-  "mute.removed.dm": {
-    defaultContent: "Причина: {reason}\nАдминистратор: {adminMention}",
-  },
-  "mute.removed.adminlog": {
-    defaultContent: "{adminMention} снял мьют с {targetMention}.\nПричина: {reason}",
-  },
 };
 
-// Simple {token} substitution - matches the tokens listed as `placeholders`
-// above. A key with no override anywhere falls back to defaultContent
-// unresolved-token-free, since every default is written with exactly the
-// vars its call site passes.
-// What a guild without an override sends: the default in the guild's bot language.
-function defaultContentFor(guildId, entry) {
-  return translateFor(guildId, entry.defaultContent);
-}
-
-function resolveMessageTemplate(guildId, key, vars) {
+function resolveMessageTemplate(key, vars) {
   const entry = MESSAGE_TEMPLATE_REGISTRY[key];
   if (!entry) throw new Error(`Unknown message template key: ${key}`);
-  const text = defaultContentFor(guildId, entry);
-  return text.replace(/\{(\w+)\}/g, (_, name) => (name in vars ? String(vars[name]) : ""));
+  return entry.defaultContent.replace(/\{(\w+)\}/g, (_, name) => (name in vars ? String(vars[name]) : ""));
 }
 
-module.exports = { resolveMessageTemplate };
+function formatText(text, values) {
+  return text.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)]));
+}
+
+module.exports = { formatText, resolveMessageTemplate };

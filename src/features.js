@@ -22,7 +22,7 @@ const {
   TextInputBuilder,
   TextInputStyle
 } = require("discord.js");
-const { T } = require("./i18n");
+const { formatText } = require("./message-templates");
 const { memberCan, roleIdsWith } = require("./discord-permissions");
 const { getPool, getGuildConfig, getWarnings, getApplications, splitCharacterInfo } = require("./storage");
 
@@ -70,9 +70,18 @@ async function saveCabinet(cabinet) {
   );
 }
 
-async function deleteCabinetRow(guildId, discordId) {
-  await db().query("DELETE FROM member_cabinets WHERE guild_id = $1 AND discord_id = $2", [guildId, discordId]);
-  await db().query("DELETE FROM warn_notices WHERE guild_id = $1 AND discord_id = $2", [guildId, discordId]);
+async function deleteCabinetRow(guildId, discordId, channelId) {
+  const { rowCount } = await db().query(
+    `WITH removed AS (
+      DELETE FROM member_cabinets WHERE guild_id = $1 AND discord_id = $2 AND channel_id = $3
+      RETURNING guild_id, discord_id
+    ), notices AS (
+      DELETE FROM warn_notices USING removed
+      WHERE warn_notices.guild_id = removed.guild_id AND warn_notices.discord_id = removed.discord_id
+    )
+    SELECT 1 FROM removed`, [guildId, discordId, channelId]
+  );
+  return rowCount > 0;
 }
 
 function noticeRow(row) {
@@ -106,7 +115,7 @@ function color(guildId) {
   return deps.systemColor(guildId);
 }
 
-// Admin roles allowed to see personal cabinets (Security → Discord).
+// Admin roles allowed to see personal cabinets.
 function adminRoleIds(guild) {
   return roleIdsWith(guild, "cabinets.view");
 }
@@ -160,9 +169,8 @@ function guideLines(guild) {
   const add = (channelId, text) => {
     if (channelId && guild.channels.cache.has(channelId)) lines.push(`<#${channelId}> — ${text}`);
   };
-  add(config.supportPanelChannelId, T("обращения к администрации: вопросы, заявки на повышение, отпуск и т. д."));
-  add(config.afkPanelChannelId, T("AFK-система: отметьте, если отходите от игры, и посмотрите, кто сейчас AFK."));
-  add(config.gatheringChannelId, T("сборы на мероприятия: записывайтесь, когда администрация объявляет сбор."));
+  add(config.supportPanelChannelId, "обращения к администрации: вопросы, заявки на повышение, отпуск и т. д.");
+  add(config.afkPanelChannelId, "AFK-система: отметьте, если отходите от игры, и посмотрите, кто сейчас AFK.");
   return lines;
 }
 
@@ -172,18 +180,18 @@ function buildWelcomeEmbed(guild, member, cabinet) {
   const guide = guideLines(guild);
   const embed = new EmbedBuilder()
     .setColor(color(guild.id))
-    .setTitle(T("Добро пожаловать в {0}!", [familyName]))
+    .setTitle(formatText("Добро пожаловать в {0}!", [familyName]))
     .setDescription(
-      T("Привет, <@{0}>! Ты принят в семью **{1}**. Мы рады видеть тебя в составе.\n\n", [member.id, familyName]) +
-      T("Это твой **личный кабинет**. Его видишь только ты и администрация семьи. Здесь хранится твой профиль, сюда приходят варны и уведомления, а в ветках ниже можно связаться с администрацией.\n\n") +
-      T("**Что важно знать с первых дней:**\n") +
-      T("• Соблюдай правила семьи и сервера — за нарушения выдаются варны, они появятся здесь.\n") +
-      T("• Ходи на сборы — посещаемость учитывается при повышении.\n") +
-      T("• Если отходишь от игры — отметься в AFK-системе.\n") +
-      T("• Любой вопрос — смело пиши в ветку «Обращение к администрации».")
+      formatText("Привет, <@{0}>! Ты принят в семью **{1}**. Мы рады видеть тебя в составе.\n\n", [member.id, familyName]) +
+      "Это твой **личный кабинет**. Его видишь только ты и администрация семьи. Здесь хранится твой профиль, сюда приходят варны и уведомления, а в ветках ниже можно связаться с администрацией.\n\n" +
+      "**Что важно знать с первых дней:**\n" +
+      "• Соблюдай правила семьи и сервера — за нарушения выдаются варны, они появятся здесь.\n" +
+      "• Ходи на сборы — посещаемость учитывается при повышении.\n" +
+      "• Если отходишь от игры — отметься в AFK-системе.\n" +
+      "• Любой вопрос — смело пиши в ветку «Обращение к администрации»."
     )
     .setThumbnail(member.user.displayAvatarURL({ size: 128 }));
-  if (guide.length) embed.addFields({ name: T("Путеводитель по каналам"), value: clip(guide.join("\n"), 1024) });
+  if (guide.length) embed.addFields({ name: "Путеводитель по каналам", value: clip(guide.join("\n"), 1024) });
   return embed;
 }
 
@@ -196,38 +204,38 @@ function buildProfileEmbed(guild, member, cabinet) {
   );
   const embed = new EmbedBuilder()
     .setColor(color(guild.id))
-    .setTitle(T("Профиль"))
+    .setTitle("Профиль")
     .addFields(
-      { name: T("Персонаж"), value: cabinet.icName || "—", inline: true },
-      { name: T("Статик"), value: cabinet.staticId || "—", inline: true },
-      { name: T("Ранг"), value: rank == null ? "—" : deps.rankDisplayName(guild.id, rank), inline: true },
-      { name: T("Активные варны"), value: `${active}/3`, inline: true },
-      { name: T("Всего варнов"), value: String((warnings.history ?? []).filter((entry) => entry.action === "add").length), inline: true },
-      { name: T("В семье с"), value: timestamp(cabinet.createdAt ?? Date.now(), "D"), inline: true }
+      { name: "Персонаж", value: cabinet.icName || "—", inline: true },
+      { name: "Статик", value: cabinet.staticId || "—", inline: true },
+      { name: "Ранг", value: rank == null ? "—" : deps.rankDisplayName(guild.id, rank), inline: true },
+      { name: "Активные варны", value: `${active}/3`, inline: true },
+      { name: "Всего варнов", value: String((warnings.history ?? []).filter((entry) => entry.action === "add").length), inline: true },
+      { name: "В семье с", value: timestamp(cabinet.createdAt ?? Date.now(), "D"), inline: true }
     )
-    .setFooter({ text: T("Данные на момент нажатия кнопки") });
-  if (history.length) embed.addFields({ name: T("История варнов (последние)"), value: clip(history.join("\n"), 1024) });
+    .setFooter({ text: "Данные на момент нажатия кнопки" });
+  if (history.length) embed.addFields({ name: "История варнов (последние)", value: clip(history.join("\n"), 1024) });
   return embed;
 }
 
 // Under the welcome message: the profile opens privately on a click.
 function welcomeButtonsRow(memberId) {
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`cabinet:profile:${memberId}`).setLabel(T("Профиль")).setEmoji(deps.applicationEmoji("profile")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`cabinet:profile:${memberId}`).setLabel("Профиль").setStyle(ButtonStyle.Secondary)
   );
 }
 
 function profileButtonsRow(guildId, memberId) {
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`cabinet:history:warn:${memberId}`).setLabel(T("История варнов")).setEmoji(deps.applicationEmoji("warnings")).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`cabinet:history:rank:${memberId}`).setLabel(T("История рангов")).setEmoji(deps.applicationEmoji("rank_history")).setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId(`cabinet:history:warn:${memberId}`).setLabel("История варнов").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`cabinet:history:rank:${memberId}`).setLabel("История рангов").setStyle(ButtonStyle.Secondary)
   );
 }
 
 const CABINET_THREADS = [
-  { name: () => T("Обращение к администрации"), intro: () => T("Пиши сюда вопросы к хай-составу, депкам и руководству семьи — администрация увидит и ответит здесь же.") },
-  { name: () => T("Откаты"), intro: () => T("Скидывай сюда откаты (записи) с мероприятий: ссылкой на видео или файлом. Укажи, с какого мероприятия и когда.") },
-  { name: () => T("Подтверждение присутствия на МП"), intro: () => T("Скидывай сюда скриншоты с мероприятий (МП), на которых ты был, — это подтверждение присутствия. Укажи название и время мероприятия.") }
+  { name: () => "Обращение к администрации", intro: () => "Пиши сюда вопросы к хай-составу, депкам и руководству семьи — администрация увидит и ответит здесь же." },
+  { name: () => "Откаты", intro: () => "Скидывай сюда откаты (записи) с мероприятий: ссылкой на видео или файлом. Укажи, с какого мероприятия и когда." },
+  { name: () => "Подтверждение присутствия на МП", intro: () => "Скидывай сюда скриншоты с мероприятий (МП), на которых ты был, — это подтверждение присутствия. Укажи название и время мероприятия." }
 ];
 
 // Everyone sees the channel read-only: writing (text or files) happens only
@@ -347,7 +355,7 @@ async function lowercaseWarnNotices(guild) {
       const embed = message?.embeds[0];
       if (!embed?.description?.includes("ВАМ ВЫДАН ВАРН")) continue;
       await message.edit({
-        embeds: [EmbedBuilder.from(embed).setDescription(T("**<@{0}>, вам выдан варн по причине:**\n> {1}", [notice.discordId, clip(notice.reason || "—", 1500)]))]
+        embeds: [EmbedBuilder.from(embed).setDescription(formatText("**<@{0}>, вам выдан варн по причине:**\n> {1}", [notice.discordId, clip(notice.reason || "—", 1500)]))]
       });
     } catch (error) {
       console.error(`[${guild.id}] Warn notice rewrite failed for ${notice.messageId}:`, error);
@@ -375,9 +383,22 @@ async function refreshWelcomeMessages(guild) {
 
 // Creates (or recreates) a member's personal channel. Throws with a
 // readable message when it can't.
-async function createCabinet(guild, member, { icName = null, staticId = null } = {}) {
+const creatingCabinets = new Set();
+
+async function createCabinet(guild, member, details) {
+  const key = `${guild.id}:${member.id}`;
+  if (creatingCabinets.has(key)) throw new Error("Личный кабинет уже создаётся.");
+  creatingCabinets.add(key);
+  try {
+    return await createMemberCabinet(guild, member, details);
+  } finally {
+    creatingCabinets.delete(key);
+  }
+}
+
+async function createMemberCabinet(guild, member, { icName = null, staticId = null } = {}) {
   const config = getGuildConfig(guild.id);
-  if (!config.cabinetCategoryId) throw new Error(T("Не выбрана категория личных кабинетов (Настройки → Каналы)."));
+  if (!config.cabinetCategoryId) throw new Error("Не выбрана категория личных кабинетов (Настройки → Каналы).");
   // Up to 5 categories (Discord allows 50 channels in one): the first one
   // with room takes the new cabinet.
   let category = null;
@@ -390,11 +411,11 @@ async function createCabinet(guild, member, { icName = null, staticId = null } =
     }
   }
   if (!category) {
-    throw new Error(T("Во всех категориях личных кабинетов уже по 50 каналов — добавьте ещё категорию (Настройки → Каналы)."));
+    throw new Error("Во всех категориях личных кабинетов уже по 50 каналов — добавьте ещё категорию (Настройки → Каналы).");
   }
   const existing = await getCabinet(guild.id, member.id);
   if (existing && await fetchChannel(guild, existing.channelId)) {
-    throw new Error(T("У участника уже есть личный кабинет: <#{0}>.", [existing.channelId]));
+    throw new Error(formatText("У участника уже есть личный кабинет: <#{0}>.", [existing.channelId]));
   }
   if (!icName && !staticId) ({ icName, staticId } = characterFromApplications(guild.id, member.id));
   const me = guild.members.me ?? await guild.members.fetchMe();
@@ -403,14 +424,20 @@ async function createCabinet(guild, member, { icName = null, staticId = null } =
     type: ChannelType.GuildText,
     parent: category.id,
     permissionOverwrites: cabinetOverwrites(guild, member.id, me.id),
-    topic: T("Личный кабинет {0}", [member.user.username]),
+    topic: formatText("Личный кабинет {0}", [member.user.username]),
     reason: `Личный кабинет ${member.user.tag}`
   });
   const cabinet = { guildId: guild.id, discordId: member.id, channelId: channel.id, icName, staticId, profileMessageId: null, createdAt: new Date().toISOString() };
-  const welcome = await channel.send({ content: `<@${member.id}>`, embeds: [buildWelcomeEmbed(guild, member, cabinet)], components: [welcomeButtonsRow(member.id)] });
-  // profile_message_id now holds the welcome message (layout 2).
-  cabinet.profileMessageId = welcome.id;
-  await saveCabinet(cabinet);
+  try {
+    const welcome = await channel.send({ content: `<@${member.id}>`, embeds: [buildWelcomeEmbed(guild, member, cabinet)], components: [welcomeButtonsRow(member.id)] });
+    cabinet.profileMessageId = welcome.id;
+    await saveCabinet(cabinet);
+  } catch (error) {
+    await channel.delete("Не удалось сохранить личный кабинет").catch((cleanupError) => {
+      console.error(`[${guild.id}] Cabinet creation cleanup failed:`, cleanupError);
+    });
+    throw error;
+  }
   await db().query("UPDATE member_cabinets SET layout = 3 WHERE guild_id = $1 AND discord_id = $2", [guild.id, member.id]);
   for (const thread of CABINET_THREADS) {
     const created = await channel.threads.create({ name: thread.name(), type: ChannelType.PublicThread, autoArchiveDuration: 10080, reason: "Личный кабинет" }).catch((error) => {
@@ -423,8 +450,8 @@ async function createCabinet(guild, member, { icName = null, staticId = null } =
   for (const warning of getWarnings(guild.id)[member.id]?.active ?? []) {
     await postWarnNotice(guild, member, warning, { removalCondition: null }).catch(() => null);
   }
-  await deps.sendLog(guild, new EmbedBuilder().setColor(0x27ae60).setTitle(T("Создан личный кабинет"))
-    .setDescription(T("<@{0}> — {1}", [member.id, `<#${channel.id}>`]))).catch(() => null);
+  await deps.sendLog(guild, new EmbedBuilder().setColor(0x27ae60).setTitle("Создан личный кабинет")
+    .setDescription(formatText("<@{0}> — {1}", [member.id, `<#${channel.id}>`]))).catch(() => null);
   return cabinet;
 }
 
@@ -434,7 +461,7 @@ async function createCabinet(guild, member, { icName = null, staticId = null } =
 async function updateCabinet(guild, discordId, { icName = null, staticId = null } = {}) {
   const cabinet = await getCabinet(guild.id, discordId);
   if (!cabinet) return null;
-  if (staticId && !/^\d{1,10}$/.test(staticId)) throw new Error(T("Статик — только цифры."));
+  if (staticId && !/^\d{1,10}$/.test(staticId)) throw new Error("Статик — только цифры.");
   const updated = { ...cabinet, icName, staticId };
   await saveCabinet(updated);
   const channel = await fetchChannel(guild, cabinet.channelId);
@@ -443,24 +470,27 @@ async function updateCabinet(guild, discordId, { icName = null, staticId = null 
   if (channel && channel.name !== name) {
     // Discord allows 2 renames per channel every 10 minutes; a third waits
     // for the rate limit, so it isn't awaited by the site.
-    channel.setName(name, "Изменено через сайт").catch((error) => console.error(`[${guild.id}] Cabinet rename failed:`, error));
+    channel.setName(name, "Изменено администратором Reevun").catch((error) => console.error(`[${guild.id}] Cabinet rename failed:`, error));
   }
   return updated;
 }
 
-async function deleteCabinet(guild, discordId, reason = "Участник исключён из семьи") {
+async function deleteCabinet(guild, discordId, reason = "Участник исключён из семьи", { expectedChannelId } = {}) {
   const cabinet = await getCabinet(guild.id, discordId);
-  if (!cabinet) return false;
-  const channel = await fetchChannel(guild, cabinet.channelId);
-  await channel?.delete(reason).catch((error) => console.error(`[${guild.id}] Cabinet delete failed:`, error));
-  await deleteCabinetRow(guild.id, discordId);
-  await deps.sendLog(guild, new EmbedBuilder().setColor(0xeb5757).setTitle(T("Удалён личный кабинет"))
-    .setDescription(T("<@{0}> — {1}", [discordId, reason]))).catch(() => null);
+  if (!cabinet || (expectedChannelId && cabinet.channelId !== expectedChannelId)) return false;
+  try {
+    const channel = await guild.channels.fetch(cabinet.channelId, { force: true });
+    await channel?.delete(reason);
+  } catch (error) {
+    if (error.code !== 10003) throw error;
+  }
+  if (!await deleteCabinetRow(guild.id, discordId, cabinet.channelId)) return false;
+  await deps.sendLog(guild, new EmbedBuilder().setColor(0xeb5757).setTitle("Удалён личный кабинет")
+    .setDescription(formatText("<@{0}> — {1}", [discordId, reason]))).catch(() => null);
   return true;
 }
 
 // The profile is shown on demand (the button), nothing to repaint.
-async function refreshCabinetProfile() {}
 
 function familyRoleIds(guildId) {
   const { verifiedMemberRoleId, multiServer, rpServers } = getGuildConfig(guildId);
@@ -487,9 +517,9 @@ async function onMemberLeft(member) {
 
 function warnNoticeButtons(messageId, { disabled = false } = {}) {
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`cabinet:warn:remove:${messageId}`).setLabel(T("Снять варн")).setEmoji(deps.applicationEmoji("confirm")).setStyle(ButtonStyle.Success).setDisabled(disabled),
-    new ButtonBuilder().setCustomId(`cabinet:warn:proof:${messageId}`).setLabel(T("Нужны доп. доказательства")).setEmoji(deps.applicationEmoji("notice")).setStyle(ButtonStyle.Secondary).setDisabled(disabled),
-    new ButtonBuilder().setCustomId(`cabinet:warn:remind:${messageId}`).setLabel(T("Напомнить")).setEmoji(deps.applicationEmoji("notifications_on")).setStyle(ButtonStyle.Secondary).setDisabled(disabled)
+    new ButtonBuilder().setCustomId(`cabinet:warn:remove:${messageId}`).setLabel("Снять варн").setStyle(ButtonStyle.Success).setDisabled(disabled),
+    new ButtonBuilder().setCustomId(`cabinet:warn:proof:${messageId}`).setLabel("Нужны доп. доказательства").setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+    new ButtonBuilder().setCustomId(`cabinet:warn:remind:${messageId}`).setLabel("Напомнить").setStyle(ButtonStyle.Secondary).setDisabled(disabled)
   );
 }
 
@@ -504,21 +534,21 @@ async function postWarnNotice(guild, member, warning, { removalCondition = null,
   const active = count ?? (getWarnings(guild.id)[member.id]?.active?.length ?? 0);
   const embed = new EmbedBuilder()
     .setColor(0xeb5757)
-    .setTitle(T("ВЫ ПОЛУЧИЛИ ВАРН"))
-    .setDescription(T("**<@{0}>, вам выдан варн по причине:**\n> {1}", [member.id, clip(warning.reason || "—", 1500)]))
+    .setTitle("ВЫ ПОЛУЧИЛИ ВАРН")
+    .setDescription(formatText("**<@{0}>, вам выдан варн по причине:**\n> {1}", [member.id, clip(warning.reason || "—", 1500)]))
     .addFields(
-      { name: T("Выдал"), value: warning.issuedBy && warning.issuedBy !== "system" ? `<@${warning.issuedBy}>` : T("Автомодерация"), inline: true },
-      { name: T("Когда"), value: timestamp(warning.issuedAt), inline: true },
-      { name: T("Активных варнов"), value: `${active}/3`, inline: true },
-      { name: T("Условие снятия"), value: clip(condition || T("Не указано — уточните у администрации в ветке ниже."), 1024) }
+      { name: "Выдал", value: warning.issuedBy && warning.issuedBy !== "system" ? `<@${warning.issuedBy}>` : "Автомодерация", inline: true },
+      { name: "Когда", value: timestamp(warning.issuedAt), inline: true },
+      { name: "Активных варнов", value: `${active}/3`, inline: true },
+      { name: "Условие снятия", value: clip(condition || "Не указано — уточните у администрации в ветке ниже.", 1024) }
     )
-    .setFooter({ text: T("Выполните условие и отправьте доказательства в ветку под этим сообщением. Сообщение исчезнет, когда варн снимут.") });
+    .setFooter({ text: "Выполните условие и отправьте доказательства в ветку под этим сообщением. Сообщение исчезнет, когда варн снимут." });
   const message = await channel.send({ content: `<@${member.id}>`, embeds: [embed] });
   await message.edit({ components: [warnNoticeButtons(message.id)] }).catch(() => null);
-  const thread = await message.startThread({ name: T("Снятие варна — доказательства"), autoArchiveDuration: 10080 }).catch(() => null);
+  const thread = await message.startThread({ name: "Снятие варна — доказательства", autoArchiveDuration: 10080 }).catch(() => null);
   await thread?.send({
     content: `<@${member.id}>`,
-    embeds: [new EmbedBuilder().setColor(color(guild.id)).setDescription(T("Отправьте сюда доказательства того, что условие снятия варна выполнено (скриншоты, видео, ссылки). Администрация проверит и снимет варн."))]
+    embeds: [new EmbedBuilder().setColor(color(guild.id)).setDescription("Отправьте сюда доказательства того, что условие снятия варна выполнено (скриншоты, видео, ссылки). Администрация проверит и снимет варн.")]
   }).catch(() => null);
   await db().query(
     `INSERT INTO warn_notices (guild_id, discord_id, issued_at, channel_id, message_id, thread_id, reason, removal_condition, issued_by)
@@ -568,22 +598,22 @@ async function onWarnRemoved(guild, discordId) {
 async function callToInterview(guild, application, calledBy, thread = null) {
   const config = getGuildConfig(guild.id);
   const voice = config.interviewVoiceChannelId ? await fetchChannel(guild, config.interviewVoiceChannelId) : null;
-  if (!voice) throw new Error(T("Не выбран голосовой канал для обзвона (Настройки → Каналы)."));
+  if (!voice) throw new Error("Не выбран голосовой канал для обзвона (Настройки → Каналы).");
   const embed = new EmbedBuilder()
     .setColor(color(guild.id))
-    .setTitle(T("Вас вызвали на обзвон"))
-    .setDescription(T("<@{0}>, администрация вызывает вас на обзвон по заявке **{1}**.\n\nЗаходите в голосовой канал: {2}", [application.userId, application.uid, `<#${voice.id}>`]))
-    .addFields({ name: T("Вызвал"), value: `<@${calledBy}>`, inline: true });
+    .setTitle("Вас вызвали на обзвон")
+    .setDescription(formatText("<@{0}>, администрация вызывает вас на обзвон по заявке **{1}**.\n\nЗаходите в голосовой канал: {2}", [application.userId, application.uid, `<#${voice.id}>`]))
+    .addFields({ name: "Вызвал", value: `<@${calledBy}>`, inline: true });
   const link = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(T("Зайти в канал")).setURL(`https://discord.com/channels/${guild.id}/${voice.id}`)
+    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel("Зайти в канал").setURL(`https://discord.com/channels/${guild.id}/${voice.id}`)
   );
   const target = thread ?? (application.channelId ? await fetchChannel(guild, application.channelId) : null);
   await target?.send({ content: `<@${application.userId}>`, embeds: [embed], components: [link] }).catch(() => null);
   const user = await guild.client.users.fetch(application.userId).catch(() => null);
-  const dmEmbed = EmbedBuilder.from(embed).setDescription(T("Администрация **{0}** вызывает вас на обзвон по заявке **{1}**.\n\nЗаходите в голосовой канал: {2}", [config.familyName || guild.name, application.uid, `<#${voice.id}>`]));
+  const dmEmbed = EmbedBuilder.from(embed).setDescription(formatText("Администрация **{0}** вызывает вас на обзвон по заявке **{1}**.\n\nЗаходите в голосовой канал: {2}", [config.familyName || guild.name, application.uid, `<#${voice.id}>`]));
   const dmSent = Boolean(await user?.send({ embeds: [dmEmbed], components: [link] }).catch(() => null));
-  await deps.sendLog(guild, new EmbedBuilder().setColor(color(guild.id)).setTitle(T("Вызов на обзвон"))
-    .setDescription(T("<@{0}> вызвал <@{1}> на обзвон (заявка {2}).", [calledBy, application.userId, application.uid]))).catch(() => null);
+  await deps.sendLog(guild, new EmbedBuilder().setColor(color(guild.id)).setTitle("Вызов на обзвон")
+    .setDescription(formatText("<@{0}> вызвал <@{1}> на обзвон (заявка {2}).", [calledBy, application.userId, application.uid]))).catch(() => null);
   return { dmSent };
 }
 
@@ -612,18 +642,18 @@ async function handleFeatureInteraction(interaction) {
   if (scope === "cabinet" && action === "profile" && interaction.isButton()) {
     const memberId = parts[2];
     if (interaction.user.id !== memberId && !memberCan(interaction.member, "cabinets.view")) {
-      return replyEphemeral(interaction, deps.noticeMessage(T("Профиль доступен только владельцу кабинета и администрации.")));
+      return replyEphemeral(interaction, "Профиль доступен только владельцу кабинета и администрации.");
     }
     const member = await guild.members.fetch(memberId).catch(() => null);
     const cabinet = await getCabinet(guild.id, memberId);
-    if (!member || !cabinet) return replyEphemeral(interaction, deps.errorMessage(T("Участник не найден.")));
+    if (!member || !cabinet) return replyEphemeral(interaction, "Участник не найден.");
     return interaction.reply({ embeds: [buildProfileEmbed(guild, member, cabinet)], components: [profileButtonsRow(guild.id, memberId)], flags: MessageFlags.Ephemeral });
   }
 
   if (scope === "cabinet" && action === "history" && interaction.isButton()) {
     const [, , type, memberId] = parts;
     if (interaction.user.id !== memberId && !memberCan(interaction.member, "cabinets.view")) {
-      return replyEphemeral(interaction, deps.noticeMessage(T("Эта история доступна только владельцу кабинета и администрации.")));
+      return replyEphemeral(interaction, "Эта история доступна только владельцу кабинета и администрации.");
     }
     const payload = deps.buildProfileHistory(guild.id, type, memberId, interaction.user.id, 0);
     return interaction.reply({ ...payload, flags: (payload.flags ?? 0) | MessageFlags.Ephemeral });
@@ -632,50 +662,50 @@ async function handleFeatureInteraction(interaction) {
   if (scope === "cabinet" && action === "warn") {
     const [, , kind, messageId] = parts;
     if (!memberCan(interaction.member, "warns.manage")) {
-      return replyEphemeral(interaction, deps.noticeMessage(T("Эти кнопки доступны только администрации.")));
+      return replyEphemeral(interaction, "Эти кнопки доступны только администрации.");
     }
     const notice = await getNotice(guild.id, messageId);
-    if (!notice) return replyEphemeral(interaction, deps.noticeMessage(T("Этот варн уже снят или не найден.")));
+    if (!notice) return replyEphemeral(interaction, "Этот варн уже снят или не найден.");
 
     if (kind === "remove" && interaction.isButton()) {
-      return interaction.showModal(new ModalBuilder().setCustomId(`cabinet:warn:remove-submit:${messageId}:${nonce()}`).setTitle(T("Снять варн")).addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("reason").setLabel(T("Комментарий (необязательно)"))
-          .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(500).setPlaceholder(T("Условия снятия выполнены")))
+      return interaction.showModal(new ModalBuilder().setCustomId(`cabinet:warn:remove-submit:${messageId}:${nonce()}`).setTitle("Снять варн").addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("reason").setLabel("Комментарий (необязательно)")
+          .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(500).setPlaceholder("Условия снятия выполнены"))
       ));
     }
     if (kind === "remove-submit" && interaction.isModalSubmit()) {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const reason = interaction.fields.getTextInputValue("reason").trim() || T("Условия снятия выполнены");
+      const reason = interaction.fields.getTextInputValue("reason").trim() || "Условия снятия выполнены";
       try {
         const count = await deps.removeWarn(guild, { discordUserId: notice.discordId, issuedBy: interaction.user.id, reason, issuedAt: notice.issuedAt });
         const user = await guild.client.users.fetch(notice.discordId).catch(() => null);
-        await user?.send({ embeds: [new EmbedBuilder().setColor(0x27ae60).setTitle(T("С вас снят варн"))
-          .setDescription(T("Варн «{0}» снят администратором <@{1}>. Осталось активных: **{2}/3**.", [clip(notice.reason || "—", 300), interaction.user.id, count]))
-          .addFields({ name: T("Комментарий"), value: clip(reason, 1024) })] }).catch(() => null);
-        return interaction.editReply({ content: deps.successMessage(T("Варн снят. У <@{0}> осталось **{1}/3**.", [notice.discordId, count])) });
+        await user?.send({ embeds: [new EmbedBuilder().setColor(0x27ae60).setTitle("С вас снят варн")
+          .setDescription(formatText("Варн «{0}» снят администратором <@{1}>. Осталось активных: **{2}/3**.", [clip(notice.reason || "—", 300), interaction.user.id, count]))
+          .addFields({ name: "Комментарий", value: clip(reason, 1024) })] }).catch(() => null);
+        return interaction.editReply({ content: formatText("Варн снят. У <@{0}> осталось **{1}/3**.", [notice.discordId, count]) });
       } catch (error) {
-        return interaction.editReply({ content: deps.errorMessage(error.message) });
+        return interaction.editReply({ content: error.message });
       }
     }
     if (kind === "proof" && interaction.isButton()) {
       const thread = notice.threadId ? await fetchChannel(guild, notice.threadId) : null;
       await thread?.send({
         content: `<@${notice.discordId}>`,
-        embeds: [new EmbedBuilder().setColor(0xf2c94c).setDescription(T("<@{0}> просит прислать **дополнительные доказательства** выполнения условия снятия варна.", [interaction.user.id]))]
+        embeds: [new EmbedBuilder().setColor(0xf2c94c).setDescription(formatText("<@{0}> просит прислать **дополнительные доказательства** выполнения условия снятия варна.", [interaction.user.id]))]
       }).catch(() => null);
-      return replyEphemeral(interaction, deps.successMessage(T("Игрок уведомлён в ветке.")));
+      return replyEphemeral(interaction, "Игрок уведомлён в ветке.");
     }
     if (kind === "remind" && interaction.isButton()) {
-      const text = T("Напоминание: у вас активный варн «{0}». Условие снятия ещё не выполнено — выполните его и отправьте доказательства в ветку под сообщением о варне.", [clip(notice.reason || "—", 300)]);
+      const text = formatText("Напоминание: у вас активный варн «{0}». Условие снятия ещё не выполнено — выполните его и отправьте доказательства в ветку под сообщением о варне.", [clip(notice.reason || "—", 300)]);
       const thread = notice.threadId ? await fetchChannel(guild, notice.threadId) : null;
       await thread?.send({ content: `<@${notice.discordId}>`, embeds: [new EmbedBuilder().setColor(0xf2c94c).setDescription(text)] }).catch(() => null);
       const user = await guild.client.users.fetch(notice.discordId).catch(() => null);
-      const dm = await user?.send({ embeds: [new EmbedBuilder().setColor(0xf2c94c).setTitle(T("Напоминание о варне")).setDescription(text)] }).catch(() => null);
-      return replyEphemeral(interaction, deps.successMessage(dm ? T("Напоминание отправлено в ЛС и в ветку.") : T("Напоминание отправлено в ветку (ЛС закрыты).")));
+      const dm = await user?.send({ embeds: [new EmbedBuilder().setColor(0xf2c94c).setTitle("Напоминание о варне").setDescription(text)] }).catch(() => null);
+      return replyEphemeral(interaction, dm ? "Напоминание отправлено в ЛС и в ветку." : "Напоминание отправлено в ветку (ЛС закрыты).");
     }
   }
 
-  return replyEphemeral(interaction, deps.errorMessage(T("Действие не найдено.")));
+  return replyEphemeral(interaction, "Действие не найдено.");
 }
 
 // ---------------------------------------------------------------------------
@@ -687,17 +717,17 @@ async function handleFeatureInteraction(interaction) {
 function buildAfkStaticPanel(guildId) {
   const embed = new EmbedBuilder()
     .setColor(color(guildId))
-    .setTitle(T("AFK-система"))
+    .setTitle("AFK-система")
     .setDescription(
-      T("Используйте AFK-систему, если вы **остаётесь в игре**, но временно отходите от компьютера. Нажмите **«Уйти в AFK»**, укажите причину и время отсутствия.\n\n") +
-      T("Вернулись раньше — нажмите **«Вернуться из AFK»**. По окончании времени бот сам уберёт вас из списка и напишет в ЛС. Кто сейчас AFK — кнопка **«Список AFK»**.")
+      "Используйте AFK-систему, если вы **остаётесь в игре**, но временно отходите от компьютера. Нажмите **«Уйти в AFK»**, укажите причину и время отсутствия.\n\n" +
+      "Вернулись раньше — нажмите **«Вернуться из AFK»**. По окончании времени бот сам уберёт вас из списка и напишет в ЛС. Кто сейчас AFK — кнопка **«Список AFK»**."
     );
   return {
     embeds: [embed],
     components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId("afk_panel:start").setLabel(T("Уйти в AFK")).setEmoji(deps.applicationEmoji("afk_leave")).setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId("afk_panel:return").setLabel(T("Вернуться из AFK")).setEmoji(deps.applicationEmoji("afk_return")).setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId("afk_panel:list").setLabel(T("Список AFK")).setEmoji(deps.applicationEmoji("profile")).setStyle(ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId("afk_panel:start").setLabel("Уйти в AFK").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("afk_panel:return").setLabel("Вернуться из AFK").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("afk_panel:list").setLabel("Список AFK").setStyle(ButtonStyle.Secondary)
     )]
   };
 }
@@ -712,7 +742,6 @@ module.exports = {
   updateCabinet,
   getCabinet,
   listCabinets,
-  refreshCabinetProfile,
   migrateCabinets,
   syncCabinetPermissions,
   onMemberRolesChanged,

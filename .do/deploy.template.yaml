@@ -1,0 +1,25 @@
+spec:
+  name: reevun
+  services:
+    - name: bot
+      git:
+        repo_clone_url: https://github.com/kanyor/reevun.git
+        branch: main
+      environment_slug: node-js
+      run_command: npm start
+      http_port: 8080
+      health_check:
+        http_path: /
+      envs:
+        - key: DISCORD_TOKEN
+          scope: RUN_TIME
+          type: SECRET
+        - key: DISCORD_CLIENT_ID
+          scope: RUN_TIME
+        - key: DATABASE_URL
+          scope: RUN_TIME
+          value: ${db.DATABASE_URL}
+  databases:
+    - name: db
+      engine: PG
+      production: false

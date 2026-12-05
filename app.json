@@ -1,0 +1,22 @@
+{
+  "name": "Reevun",
+  "description": "Open-source Discord bot for GTA RP communities",
+  "repository": "https://github.com/kanyor/reevun",
+  "buildpacks": [
+    { "url": "heroku/nodejs" }
+  ],
+  "env": {
+    "DISCORD_TOKEN": {
+      "description": "Токен бота из Discord Developer Portal",
+      "required": true
+    },
+    "DISCORD_CLIENT_ID": {
+      "description": "Application ID приложения Discord",
+      "required": true
+    }
+  },
+  "formation": {
+    "worker": { "quantity": 1, "size": "basic" }
+  },
+  "addons": ["heroku-postgresql:essential-0"]
+}

@@ -1,21 +1,86 @@
+<img src="./logo.png" width="88" alt="Логотип Reevun">
+
 # Reevun
 
-Reevun — Discord-бот для RP-семей. Он принимает заявки на вступление и обращения к администрации, ведёт ранги, предупреждения и AFK, а также создаёт личные кабинеты участников. Администраторы настраивают бота прямо в Discord через `/settings`.
+Открытый Discord-бот для GTA RP-семей. Настраивай набор, обращения, ранги, предупреждения и AFK прямо в Discord.
 
-## Что понадобится
+## Установка
 
-- Discord-сервер, на который ты можешь установить приложение.
-- Собственное приложение Discord и токен его бота.
-- База PostgreSQL, доступная с машины или сервиса, где будет работать бот. Пользователь базы должен иметь права создавать таблицы и индексы. Бот подготовит схему при первом запуске.
-- Node.js 24 и npm для запуска из исходников либо Docker для запуска в контейнере. Для Railway локальный Node.js не нужен.
+<p class="deploy-buttons">
+  <a href="https://render.com/deploy?repo=https://github.com/kanyor/reevun"><img src="https://render.com/images/deploy-to-render-button.svg" height="28" alt="Deploy to Render"></a>
+  <a href="https://app.northflank.com/"><img src="https://img.shields.io/badge/Northflank-%236A44FF?style=flat-square&amp;logo=northflank&amp;logoColor=white" height="28" alt="Northflank"></a>
+  <a href="https://railway.com/deploy/reevun"><img src="https://railway.com/button.svg" height="28" alt="Deploy on Railway"></a>
+  <a href="https://cloud.digitalocean.com/apps/new?repo=https://github.com/kanyor/reevun/tree/main"><img src="https://www.deploytodo.com/do-btn-blue.svg" height="28" alt="Deploy to DigitalOcean"></a>
+  <a href="https://www.heroku.com/deploy?template=https://github.com/kanyor/reevun"><img src="https://www.herokucdn.com/deploy/button.svg" height="28" alt="Deploy to Heroku"></a>
+  <a href="https://app.koyeb.com/deploy?type=git&amp;repository=github.com/kanyor/reevun&amp;branch=main&amp;builder=buildpack&amp;name=reevun&amp;service_type=worker&amp;run_command=npm%20start"><img src="https://www.koyeb.com/static/images/deploy/button.svg" height="28" alt="Deploy to Koyeb"></a>
+</p>
 
-## 1. Создай приложение в Discord
+### 1. Создай приложение Discord
 
 1. Открой [Discord Developer Portal](https://discord.com/developers/applications), нажми **New Application** и задай имя.
 2. В **General Information** скопируй **Application ID**. Он понадобится для `DISCORD_CLIENT_ID`.
 3. Во вкладке **Bot** получи токен через **Reset Token**. Это значение для `DISCORD_TOKEN`. Сохрани его у себя.
 4. Там же в **Privileged Gateway Intents** включи **Server Members Intent**. Reevun использует его для отслеживания участников и их ролей.
 5. В разделе **Installation** включи **Guild Install**. В настройках этой установки выбери scopes `bot` и `applications.commands`. Открой ссылку установки и выбери свой Discord-сервер.
+
+### 2. Запусти бота
+
+**Railway.** Нажми **Deploy on Railway** вверху. Шаблон создаст сервис бота и PostgreSQL. Введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID` своего приложения. Адрес базы подставит хостинг.
+
+**Render.** Нажми **Deploy to Render**, подключи репозиторий и введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID`. Из файла `render.yaml` Render создаст платный процесс бота и PostgreSQL.
+
+**Koyeb.** Нажми **Deploy to Koyeb**. Кнопка открывает настройку фонового сервиса Node.js. Выбери тариф для этого сервиса, подключи свою PostgreSQL и добавь `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` и `DATABASE_URL` в переменные окружения.
+
+**DigitalOcean.** Нажми **Deploy to DigitalOcean** и введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID`. App Platform создаст платный сервис бота и PostgreSQL Dev Database.
+
+**Heroku.** Нажми **Deploy to Heroku** и введи `DISCORD_TOKEN` и `DISCORD_CLIENT_ID`. Heroku создаст платный фоновый процесс и подключит PostgreSQL.
+
+**Northflank.** Кнопка открывает панель Northflank. Создай **Combined Service** из этого репозитория, выбери сборку через **Buildpacks** с Node.js 24 и укажи команду запуска `npm start`. Добавь PostgreSQL и задай `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` и `DATABASE_URL` в переменных сервиса.
+
+**Свой ПК, VPS или другой хостинг.** Понадобятся Node.js 24 и PostgreSQL. Скачай репозиторий:
+
+```bash
+git clone https://github.com/kanyor/reevun.git
+cd reevun
+```
+
+Создай файл `.env` в корне проекта или задай те же переменные в панели хостинга:
+
+```dotenv
+DISCORD_TOKEN=your-discord-bot-token
+DISCORD_CLIENT_ID=your-discord-application-id
+DATABASE_URL=postgresql://reevun:replace-me@127.0.0.1:5432/reevun
+```
+
+| Переменная | Что указать |
+|---|---|
+| `DISCORD_TOKEN` | Токен из раздела **Bot** в Discord Developer Portal. |
+| `DISCORD_CLIENT_ID` | **Application ID** того же приложения. |
+| `DATABASE_URL` | Строка подключения к твоей PostgreSQL. |
+| `PORT` | Необязательный порт проверки готовности. По умолчанию `8080`. |
+
+Для примера выше нужна локальная база `reevun`. Если PostgreSQL уже установлен, создай пользователя и базу через `psql` с правами администратора. Замени `replace-me` на свой пароль:
+
+```sql
+CREATE ROLE reevun LOGIN PASSWORD 'replace-me';
+CREATE DATABASE reevun OWNER reevun;
+```
+
+Для облачной базы используй выданный провайдером URL. Если вводишь пароль в URL вручную, закодируй специальные символы. Токен и пароль храни в `.env` или переменных хостинга.
+
+```bash
+npm ci
+npm start
+```
+
+При первом запуске бот создаст таблицы и зарегистрирует команды Discord. На хостинге выбери постоянно запущенный сервис Node.js. Для ручной установки на Railway выбери сборщик **Railpack** и команду запуска `npm start`. Старт и зависимости определяются через `package.json`.
+
+### 3. Настрой свой сервер
+
+1. Выполни `/ping`. Затем открой `/settings` от имени владельца сервера или пользователя с правом Discord **Administrator**.
+2. В **Панели и каналы** выбери, где будут заявки, обращения, AFK и журнал. Там же задаются категории кабинетов и голосовой канал обзвона.
+3. В **Набор и анкеты** выбери роль принятого участника и настрой вопросы анкеты. В **Роли и ранги** задай ступени рангов. Списки ролей и каналов открываются прямо в Discord.
+4. Проверь панели на тестовой заявке. Для ручного создания кабинета выбери **Личные кабинеты**, затем нужного участника.
 
 ### Права бота на сервере
 
@@ -26,112 +91,33 @@ Reevun — Discord-бот для RP-семей. Он принимает заяв
 | Создавать личные кабинеты и настраивать доступ к ним | Manage Channels, Manage Roles, Create Public Threads, Manage Messages |
 | Выдавать роли и менять ранги | Manage Roles. Роль бота должна стоять выше ролей, которыми он управляет. |
 | Перемещать участников командой `/move` | Move Members и Connect в нужных голосовых каналах |
-| Применять исключение или бан за третий варн, если выбран такой режим | Kick Members или Ban Members соответственно |
+| Исключать участника за третий варн, если выбран такой режим | Kick Members |
 
 Проверь также разрешения в конкретных каналах и категориях. Если используешь восстановление никнеймов при возвращении участника, добавь **Manage Nicknames**.
 
-## 2. Скачай код и задай переменные
+## Что умеет Reevun
 
-```bash
-git clone https://github.com/kanyor/reevun.git
-cd reevun
-```
-
-Для локального запуска создай в корне файл `.env`:
-
-```dotenv
-DISCORD_TOKEN=your-discord-bot-token
-DISCORD_CLIENT_ID=your-discord-application-id
-DATABASE_URL=postgresql://reevun:replace-me@127.0.0.1:5432/reevun
-```
-
-| Переменная | Значение |
+| Функция | Как работает |
 |---|---|
-| `DISCORD_TOKEN` | Токен бота из раздела **Bot**. |
-| `DISCORD_CLIENT_ID` | **Application ID** из раздела **General Information**. Укажи ID своего приложения, чтобы бот зарегистрировал команды у него. |
-| `DATABASE_URL` | Строка подключения к твоей базе PostgreSQL. Для облачной базы используй строку подключения, выданную провайдером. |
-| `PORT` | Необязательный порт проверки готовности. По умолчанию `8080`. Railway задаёт его сам. |
+| Набор и отделы | Публичная панель набора, отдельные анкеты для составов, приватные ветки для проверки, вызов на обзвон, принятие и отклонение с причиной. |
+| Обращения | Приватные ветки и настраиваемые формы. Есть готовые сценарии для отпуска, премии, предложений, изменения ранга и снятия варна. При рассмотрении можно применить действие прямо из ветки. |
+| Роли и ранги | Выдача роли после принятия, повышение и понижение, журнал смены рангов и настройка ролей при вступлении. |
+| Предупреждения | Активные варны в профиле, роли предупреждений и снятие через обращение или личный кабинет. |
+| Личные кабинеты | Закрытые каналы с профилем и ветками. Бот может открыть кабинет при принятии заявки, а администрация управляет им через `/settings`. |
+| AFK | Причина и срок отсутствия, список участников в AFK и автоматическое завершение по таймеру. |
+| Журнал и голосовые каналы | Записи о действиях бота в выбранном канале и перенос участников между голосовыми каналами. |
 
-В примере база `reevun` слушает порт `5432` на той же машине. Если у тебя другой адрес, имя базы или пользователь, подставь свои значения. Токен и пароль базы храни в `.env` или переменных хостинга. `.env` исключён из Git.
+### Слэш-команды
 
-Если PostgreSQL уже установлен локально, подключись к нему через `psql` с правами администратора базы и выполни команды ниже. Вместо `replace-me` используй свой пароль, а затем подставь его и в `DATABASE_URL`. Специальные символы в пароле для URL нужно закодировать.
-
-```sql
-CREATE ROLE reevun LOGIN PASSWORD 'replace-me';
-CREATE DATABASE reevun OWNER reevun;
-```
-
-## 3. Запусти бота одним из способов
-
-### Node.js
-
-```bash
-npm ci
-npm start
-```
-
-При подключении к Discord бот регистрирует слэш-команды автоматически. Если надо обновить только команды, выполни `npm run register`.
-
-### Docker
-
-Из корня репозитория:
-
-```bash
-docker build -t reevun .
-docker run -d --name reevun --restart unless-stopped --env-file .env -p 127.0.0.1:8080:8080 reevun
-docker logs -f reevun
-```
-
-Укажи в `DATABASE_URL` адрес PostgreSQL, доступный **из контейнера**. Если PostgreSQL работает на хосте с Docker Desktop, используй `host.docker.internal`. Если PostgreSQL запущен в другом контейнере, подключи оба контейнера к одной пользовательской сети и используй имя контейнера базы. Проброс порта выше нужен только для проверки готовности с хоста. Discord работает через исходящее соединение, поэтому публичный HTTP-порт боту не нужен.
-
-### Railway
-
-1. Создай свой проект и добавь сервис **PostgreSQL**.
-2. Для приложения создай отдельный сервис. Подключи **свой форк** или разверни локальный клон через Railway CLI. Для загрузки из клона войди через `railway login`, привяжи папку к своему проекту через `railway link` и выбери сервис приложения.
-3. В **Variables** сервиса приложения добавь `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` и `DATABASE_URL`. Для последней выбери ссылку на переменную базы. Если сервис базы называется `Postgres`, ссылка выглядит так: `${{Postgres.DATABASE_URL}}`.
-4. Запусти деплой. Если используешь CLI, выполни `railway up` из корня репозитория. [railway.toml](railway.toml) выбирает сборку из [Dockerfile](Dockerfile) и проверку готовности по `/`.
-
-Деплой из своего форка или локального клона не добавляет запись во вкладку Deployments исходного репозитория.
-
-## 4. Настрой свой сервер
-
-1. Проверь `/ping` в Discord. Затем открой `/settings` от имени владельца сервера или пользователя с правом **Administrator**.
-2. Чтобы копировать ID ролей и каналов, включи **Developer Mode** в настройках Discord. Нажми правой кнопкой на нужный объект и выбери **Copy ID**.
-3. В `/settings` выбери раздел, нажми **Редактировать** и укажи нужные поля в JSON. В форму можно отправить только поля, которые меняешь. ID указывай строками в кавычках.
-
-| Раздел | С чего начать |
+| Команда | Действие |
 |---|---|
-| **Оформление и модули** | `familyName` — название семьи, `systemMessageColor` — цвет в формате HEX, `interfaceLanguage` — `ru` или `en`. В `moduleStates` можно переключать `warnings`, `tickets`, `afk`, `logs` и `ranks`. |
-| **Панели и каналы** | `applicationPanelChannelId` — канал с панелью вступления, `applicationsChannelId` — канал уведомлений о заявках. `supportPanelChannelId` — канал панели обращений, `afkPanelChannelId` — панели AFK, `logChannelId` — журнала. `cabinetCategoryId` задаёт категорию для личных кабинетов, а `interviewVoiceChannelId` — голосовой канал для собеседований. |
-| **Набор и анкеты** | `verifiedMemberRoleId` — роль, выдаваемая при принятии заявки, `recruiterRoleId` — роль рекрутера. Здесь же меняются вопросы анкеты, причины отказа и интервал до повторной подачи. |
-| **Роли и ранги** | `leadershipRoleIds` — роли руководства. `rankRoleIds` сопоставляет номера рангов с названиями и ролями Discord. |
-| **Предупреждения, Типы обращений, AFK и журнал, Отделы** | Здесь настраиваются роли варнов, формы обращений, лимит AFK, логирование команд и отдельные составы с собственным набором. |
-
-Пример для раздела **Оформление и модули**:
-
-```json
-{
-  "familyName": "My RP Family",
-  "interfaceLanguage": "en",
-  "systemMessageColor": "#79040C"
-}
-```
-
-Например, для раздела **Роли и ранги** можно указать одну роль руководства и один ранг. Замени оба ID на реальные ID ролей своего сервера.
-
-```json
-{
-  "leadershipRoleIds": ["123456789012345678"],
-  "rankRoleIds": {
-    "1": {
-      "label": "Участник",
-      "roleIds": ["234567890123456789"]
-    }
-  }
-}
-```
-
-После сохранения бот обновит панели в указанных каналах. Проверь их на тестовом сервере, чтобы убедиться, что обычный участник видит нужные кнопки, а команда администрации получает доступ к ветке заявки.
+| `/settings` | Меню для настройки модулей, панелей, ролей, анкет, отделов и кабинетов. |
+| `/recruitment` | Открыть или закрыть набор. |
+| `/rank` | Повысить или понизить участника с указанием причины. |
+| `/profile` | Посмотреть профиль и историю. |
+| `/afk` | Уйти в AFK или вернуться. |
+| `/move` | Перенести участников между голосовыми каналами. |
+| `/ping` | Проверить связь и задержку. |
 
 ## Если что-то не работает
 
@@ -145,18 +131,21 @@ docker logs -f reevun
 
 Для проверки готовности открой `http://localhost:8080/` на машине с запущенным ботом. Готовый бот отвечает `200 OK`.
 
-## Структура проекта
+## Файлы проекта
 
 - [src/index.js](src/index.js) — запуск, обработчики Discord, набор, обращения, ранги, варны и AFK.
 - [src/register-commands.js](src/register-commands.js) — описание и регистрация слэш-команд.
-- [src/discord-settings.js](src/discord-settings.js) — меню `/settings` и формы редактирования.
+- [src/discord-settings.js](src/discord-settings.js) — меню `/settings`, поля и формы редактирования.
 - [src/discord-permissions.js](src/discord-permissions.js) — проверки прав на действия бота.
-- [src/api.js](src/api.js) — проверка готовности и валидация настроек.
+- [src/guild-settings.js](src/guild-settings.js) — проверка и сохранение настроек из Discord.
 - [src/storage.js](src/storage.js) и [sql/schema.sql](sql/schema.sql) — работа с PostgreSQL и схема базы.
 - [src/features.js](src/features.js) — кабинеты участников, уведомления о варнах и вызовы на собеседование.
-- [src/i18n.js](src/i18n.js), [src/i18n/](src/i18n/) и [src/message-templates.js](src/message-templates.js) — язык интерфейса и тексты уведомлений.
-- [tests/](tests/) — автоматические тесты. Запуск через `npm test`.
+- [src/message-templates.js](src/message-templates.js) — тексты уведомлений и подстановка значений.
+
+О проблемах безопасности можно сообщить приватно. [Правила подачи отчёта](SECURITY.md)
 
 ## Лицензия
 
-[MIT](LICENSE)
+© 2026 kanyor
+
+Reevun распространяется по лицензии [MIT](LICENSE). При публикации или передаче копий проекта либо существенных частей его кода обязательно сохраняйте уведомление об авторских правах и текст лицензии. Это условие распространяется и на изменённые копии.
